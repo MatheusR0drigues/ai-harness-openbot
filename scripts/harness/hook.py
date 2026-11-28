@@ -30,6 +30,9 @@ from __future__ import annotations
 
 import json
 import re
+
+# Bandit B404: fixed git argv list only, never a shell.
+import subprocess  # nosec B404
 import sys
 import tempfile
 from collections.abc import Callable, Sequence
@@ -65,6 +68,7 @@ TERMINAL_REASONS = frozenset(
 Guard = Callable[[Event], "str | None"]
 VerifyFn = Callable[[], tuple[bool, str]]
 NoticeFn = Callable[[], "str | None"]
+HasChangesFn = Callable[[], bool]
 GUARDS: tuple[Guard, ...] = guards.ALL
 CONFIRM_GUARDS: tuple[Guard, ...] = guards.CONFIRM
 
@@ -163,11 +167,42 @@ def default_tamper_notice(root: Path | None = None) -> str | None:
         return f"Harness: the tamper baseline check failed ({type(exc).__name__}: {exc})."
 
 
+def default_has_changes(root: Path | None = None) -> bool:
+    """Return True when the git tree has uncommitted changes, or True on errors."""
+    target = REPO_ROOT if root is None else root
+    try:
+        # Bandit B603, B607: fixed git argv list without shell.
+        completed = subprocess.run(  # nosec B603 B607
+            [
+                "git",
+                "-c",
+                "core.fsmonitor=false",
+                "-C",
+                str(target),
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    if completed.returncode != 0:
+        return True
+    return bool(completed.stdout.strip())
+
+
 def handle_stop(
     event: Event,
     verify_fn: VerifyFn,
     state_dir: Path,
     tamper_fn: NoticeFn = default_tamper_notice,
+    has_changes_fn: HasChangesFn = default_has_changes,
 ) -> Response:
     counter = _counter_file(state_dir, event.session_id)
     tamper_reason = tamper_fn()
@@ -177,6 +212,9 @@ def handle_stop(
             0, json.dumps({"decision": "stop", "reason": tamper_reason}), stderr=tamper_reason
         )
     if event.termination_reason in TERMINAL_REASONS:
+        _write_count(counter, 0)
+        return Response(0, json.dumps({"decision": "stop"}))
+    if not has_changes_fn():
         _write_count(counter, 0)
         return Response(0, json.dumps({"decision": "stop"}))
 
@@ -276,6 +314,7 @@ def run(
     state_dir: Path = STATE_DIR,
     notice_fn: NoticeFn = default_config_notice,
     tamper_fn: NoticeFn = default_tamper_notice,
+    has_changes_fn: HasChangesFn = default_has_changes,
 ) -> Response:
     try:
         event = payload.parse(agent, event_name, raw)
@@ -302,7 +341,14 @@ def run(
     if event.event == "pre":
         return handle_pre(event, guards_seq, confirm_guards_seq)
     if event.event == "stop":
-        return handle_stop(event, verify_fn, state_dir, tamper_fn)
+        effective_has_changes = has_changes_fn
+        if has_changes_fn is default_has_changes and event.cwd and Path(event.cwd).is_dir():
+            stop_root = Path(event.cwd)
+
+            def effective_has_changes() -> bool:
+                return default_has_changes(stop_root)
+
+        return handle_stop(event, verify_fn, state_dir, tamper_fn, effective_has_changes)
     if event.event in ("pre-invocation", "post-invocation"):
         return handle_invocation(event)
     return handle_session_start(event, notice_fn)

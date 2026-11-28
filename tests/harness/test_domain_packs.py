@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -469,7 +470,13 @@ def test_pbip_dax_bpa_lint_on_tmdl() -> None:
     reasons = [msg for _, msg in findings]
     assert any("DIVIDE(" in msg for msg in reasons)
     assert any("IFERROR()" in msg for msg in reasons)
-    assert any("VAR/RETURN" in msg for msg in reasons)
+    assert not any("VAR/RETURN" in msg for msg in reasons)
+
+    analyzed = pbip_mod.analyze_tmdl_text(bad_tmdl)
+    assert any(item.rule == "dax-var-return" and item.severity == "warning" for item in analyzed)
+
+    strict_findings = pbip_mod.check_tmdl_text(bad_tmdl, strict_var_return=True)
+    assert any("VAR/RETURN" in msg for _, msg in strict_findings)
 
     clean_tmdl = (
         "table Vendas\n"
@@ -484,3 +491,461 @@ def test_pbip_dax_bpa_lint_on_tmdl() -> None:
         "\tmeasure Permitida = SUM(Vendas[A]) / SUM(Vendas[B]) // pbip-sanity: allow\n"
     )
     assert pbip_mod.check_tmdl_text(clean_tmdl) == []
+    assert pbip_mod.analyze_tmdl_text(clean_tmdl) == []
+
+
+@pytest.mark.parametrize(
+    ("expr", "expect_divide"),
+    [
+        (
+            "DIVIDE([Quant. propostas aprovadas s/ recon], "
+            "[Quant. propostas analisadas s/ recon], 0)",
+            False,
+        ),
+        ("[a]]/b]", False),
+        ("[x] / [y]", True),
+        ("SUM(Vendas[A]) / SUM(Vendas[B])", True),
+    ],
+)
+def test_pbip_dax_bracket_identifiers_with_slash(expr: str, expect_divide: bool) -> None:
+    tmdl = f"table Vendas\n\tmeasure Teste = {expr}\n"
+    findings = pbip_mod.check_tmdl_text(tmdl)
+    assert any("DIVIDE(" in msg for _, msg in findings) is expect_divide
+    assert bool(findings) is expect_divide
+
+
+@pytest.mark.parametrize(
+    ("expr", "expect_divide"),
+    [
+        ("INT(_m / 100)", False),
+        ('FORMAT([Meta] / 1000000, "0.0")', False),
+        ("[v] / 100.5", False),
+        ("[v] / (100)", False),
+        ("[v] / ((1e6))", False),
+        ("[v] / -100", False),
+        ("[v] /\n\t\t1000", False),
+        ("[v] / 0", True),
+        ("[v] / 0.0", True),
+        ("[v] / (0)", True),
+        ("[v] / 0e0", True),
+        ("[v] / -0", True),
+        ("[v] / (100 + [y])", True),
+        ("[v] / 2 ^ [n]", True),
+        ("[a] / [b]", True),
+        ("[a] / 100 / [b]", True),
+        ("[Atual] / [Anterior] -1", True),
+        ("[a] / [b] +100", True),
+        ("[a] / 'T'[b] +2", True),
+        ('[a] / "x" -3', True),
+        ("[a] / [b]\n\t\t-1", True),
+        ("[a] / /* c */ [b] -1", True),
+        ("[a] / 100", False),
+        ("[a] / 1e6", False),
+    ],
+)
+def test_pbip_dax_constant_vs_dynamic_division(expr: str, expect_divide: bool) -> None:
+    tmdl = f"table Vendas\n\tmeasure Teste = {expr}\n"
+    findings = pbip_mod.check_tmdl_text(tmdl)
+    assert any("DIVIDE(" in msg for _, msg in findings) is expect_divide
+    assert bool(findings) is expect_divide
+
+
+def test_pbip_dax_var_return_warns_by_default_and_strict_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tmdl = tmp_path / "Modelo.SemanticModel" / "definition" / "tables" / "Medidas.tmdl"
+    tmdl.parent.mkdir(parents=True)
+    tmdl.write_text(
+        "table Vendas\n"
+        "\tmeasure Complexa =\n"
+        "\t\tCALCULATE(\n"
+        "\t\t\tSUM(Vendas[Valor]),\n"
+        "\t\t\tVendas[Ativo] = TRUE(),\n"
+        '\t\t\tVendas[Canal] = "Online",\n'
+        "\t\t\tREMOVEFILTERS(Vendas[Regiao]),\n"
+        "\t\t\tKEEPFILTERS(Vendas[Ano] = 2025)\n"
+        "\t\t)\n",
+        encoding="utf-8",
+    )
+
+    code_default = pbip_mod.main(["--root", str(tmp_path)])
+    captured_default = capsys.readouterr()
+    assert code_default == 0
+    assert "[pbip-sanity][warning]" in captured_default.err
+    assert "VAR/RETURN" in captured_default.err
+    assert "PBIP SANITY CHECK PASSED" in captured_default.out
+
+    code_strict = pbip_mod.main(["--root", str(tmp_path), "--strict-var-return"])
+    captured_strict = capsys.readouterr()
+    assert code_strict == 1
+    assert "[pbip-sanity]" in captured_strict.err
+    assert "VAR/RETURN" in captured_strict.err
+
+
+def test_pbip_baseline_write_filter_line_shift_stale_and_security(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tables_dir = tmp_path / "Modelo.SemanticModel" / "definition" / "tables"
+    tables_dir.mkdir(parents=True)
+    (tmp_path / ".git").mkdir()
+    tmdl = tables_dir / "Medidas.tmdl"
+    base_measures = (
+        "\tmeasure Simples = [A] / [B]\n"
+        "\tmeasure 'Ticket Médio' = [A] / [B]\n"
+        "\tmeasure 'Taxa ''A = B''' = [A] / [B]\n"
+    )
+    tmdl.write_text("table Medidas\n" + base_measures, encoding="utf-8")
+
+    assert pbip_mod.main(["--root", str(tmp_path), "--write-baseline"]) == 0
+    capsys.readouterr()
+
+    baseline_path = tmp_path / "harness" / "pbip-sanity-baseline.json"
+    assert baseline_path.is_file()
+    payload = json.loads(baseline_path.read_text(encoding="utf-8"))
+    assert payload["version"] == 1
+    entries = payload["entries"]
+    assert len(entries) == 3
+    assert all(set(item.keys()) == {"path", "measure", "rule"} for item in entries)
+    assert entries == sorted(
+        entries, key=lambda item: (item["path"], item["measure"], item["rule"])
+    )
+    assert [item["measure"] for item in entries] == [
+        "Simples",
+        "Taxa 'A = B'",
+        "Ticket Médio",
+    ]
+    assert all(item["rule"] == "dax-divide" for item in entries)
+
+    assert pbip_mod.main(["--root", str(tmp_path)]) == 0
+    capsys.readouterr()
+
+    # Deslocamento de linhas acima das medidas continua aprovado.
+    tmdl.write_text(
+        "table Medidas\n" + ("// comentario\n" * 5) + base_measures,
+        encoding="utf-8",
+    )
+    assert pbip_mod.main(["--root", str(tmp_path)]) == 0
+    capsys.readouterr()
+
+    # Nova medida fora da baseline falha.
+    tmdl.write_text(
+        "table Medidas\n" + base_measures + "\tmeasure Nova = [X] / [Y]\n",
+        encoding="utf-8",
+    )
+    code_new = pbip_mod.main(["--root", str(tmp_path)])
+    captured_new = capsys.readouterr()
+    assert code_new == 1
+    assert "DIVIDE(" in captured_new.err
+
+    # Medida corrigida gera aviso de obsoleta apenas em varredura completa.
+    tmdl.write_text(
+        "table Medidas\n"
+        "\tmeasure Simples = DIVIDE([A], [B], 0)\n"
+        "\tmeasure 'Ticket Médio' = [A] / [B]\n"
+        "\tmeasure 'Taxa ''A = B''' = [A] / [B]\n",
+        encoding="utf-8",
+    )
+    outro_tmdl = tables_dir / "Outro.tmdl"
+    outro_tmdl.write_text("table Outro\n\tmeasure Ok = 1\n", encoding="utf-8")
+
+    code_stale = pbip_mod.main(["--root", str(tmp_path)])
+    captured_stale = capsys.readouterr()
+    assert code_stale == 0
+    assert "obsoleta" in captured_stale.err
+    assert "Simples" in captured_stale.err
+
+    code_partial = pbip_mod.main(["--root", str(tmp_path), str(outro_tmdl)])
+    captured_partial = capsys.readouterr()
+    assert code_partial == 0
+    assert "obsoleta" not in captured_partial.err
+
+    # Schemas invalidos de baseline falham fechado.
+    bad_baselines = [
+        "{invalid json",
+        json.dumps({"version": 2, "entries": []}),
+        json.dumps(
+            {
+                "version": 1,
+                "entries": [
+                    {
+                        "path": "Modelo.SemanticModel/definition/tables/Medidas.tmdl",
+                        "measure": "Simples",
+                        "rule": "dax-divide",
+                        "line": 2,
+                    }
+                ],
+            }
+        ),
+        json.dumps(
+            {
+                "version": 1,
+                "entries": [
+                    {
+                        "path": "Modelo.SemanticModel/definition/tables/Medidas.tmdl",
+                        "measure": "Simples",
+                        "rule": "tmdl-indent",
+                    }
+                ],
+            }
+        ),
+        json.dumps(
+            {
+                "version": 1,
+                "entries": [
+                    {
+                        "path": "R.Report/definition/pages/p1/visuals/v1/visual.json",
+                        "measure": "x",
+                        "rule": "pii",
+                    }
+                ],
+            }
+        ),
+    ]
+    for idx, raw_payload in enumerate(bad_baselines):
+        bad_path = tmp_path / f"bad_baseline_{idx}.json"
+        bad_path.write_text(raw_payload, encoding="utf-8")
+        assert pbip_mod.main(["--root", str(tmp_path), "--baseline", str(bad_path)]) == 1
+        capsys.readouterr()
+
+    # PII, $schema invalido e indentacao TMDL com espaco continuam bloqueantes mesmo com baseline.
+    visual_dir = tmp_path / "R.Report" / "definition" / "pages" / "p1" / "visuals" / "v1"
+    visual_dir.mkdir(parents=True)
+    pii_visual = visual_dir / "visual.json"
+    pii_visual.write_text(
+        json.dumps(
+            {
+                "$schema": (
+                    "https://developer.microsoft.com/json-schemas/fabric/item/report/"
+                    "definition/visualContainer/1.0.0/schema.json"
+                ),
+                "filterConfig": {
+                    "filters": [_literal_filter_item("'" + SYNTHETIC_CPF_DIGITS + "'")]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert pbip_mod.main(["--root", str(tmp_path), str(pii_visual)]) == 1
+    capsys.readouterr()
+
+    bad_schema_visual = visual_dir.parent.parent / "v2" / "visual.json"
+    bad_schema_visual.parent.mkdir(parents=True)
+    bad_schema_visual.write_text(
+        '{"$schema": "http://insecure.example/visualContainer.json"}',
+        encoding="utf-8",
+    )
+    assert pbip_mod.main(["--root", str(tmp_path), str(bad_schema_visual)]) == 1
+    capsys.readouterr()
+
+    indent_tmdl = tables_dir / "Indent.tmdl"
+    indent_tmdl.write_text("table Indent\n    measure M = 1\n", encoding="utf-8")
+    assert pbip_mod.main(["--root", str(tmp_path), str(indent_tmdl)]) == 1
+    capsys.readouterr()
+
+    # Path traversal em --write-baseline falha sem escrever fora do root.
+    proj_root = tmp_path / "proj"
+    proj_root.mkdir()
+    (proj_root / ".git").mkdir()
+    outside_target = tmp_path / "fora.json"
+    assert (
+        pbip_mod.main(["--root", str(proj_root), "--baseline", "../fora.json", "--write-baseline"])
+        == 1
+    )
+    assert not outside_target.exists()
+    capsys.readouterr()
+
+    # --baseline inexistente sem --write-baseline falha fechado.
+    assert pbip_mod.main(["--root", str(proj_root), "--baseline", "nao_existe.json"]) == 1
+    captured_missing = capsys.readouterr()
+    assert "nao encontrado" in captured_missing.err
+
+    # --write-baseline sem --baseline rejeita symlink apontando para fora de root.
+    symlink_root = tmp_path / "sym_proj"
+    (symlink_root / "harness").mkdir(parents=True)
+    (symlink_root / ".git").mkdir()
+    symlink_outside = tmp_path / "symlink_outside.json"
+    symlink_baseline = symlink_root / "harness" / "pbip-sanity-baseline.json"
+    try:
+        symlink_baseline.symlink_to(symlink_outside)
+    except (OSError, NotImplementedError):
+        pass
+    else:
+        assert pbip_mod.main(["--root", str(symlink_root), "--write-baseline"]) == 1
+        assert not symlink_outside.exists()
+        capsys.readouterr()
+
+    # --strict-var-return suprimido via --baseline e via comentario pbip-sanity: allow.
+    strict_root = tmp_path / "strict_proj"
+    strict_tables = strict_root / "M.SemanticModel" / "definition" / "tables"
+    strict_tables.mkdir(parents=True)
+    (strict_root / ".git").mkdir()
+    strict_tmdl = strict_tables / "Medidas.tmdl"
+    complex_body = (
+        "\t\tCALCULATE(\n"
+        "\t\t\tSUM(Vendas[Valor]),\n"
+        "\t\t\tVendas[Ativo] = TRUE(),\n"
+        '\t\t\tVendas[Canal] = "Online",\n'
+        "\t\t\tREMOVEFILTERS(Vendas[Regiao]),\n"
+        "\t\t\tKEEPFILTERS(Vendas[Ano] = 2025)\n"
+        "\t\t)\n"
+    )
+    strict_tmdl.write_text(
+        "table Medidas\n"
+        "\tmeasure SemVar =\n"
+        + complex_body
+        + "\tmeasure Permitida = // pbip-sanity: allow\n"
+        + complex_body,
+        encoding="utf-8",
+    )
+    assert pbip_mod.main(["--root", str(strict_root), "--strict-var-return"]) == 1
+    capsys.readouterr()
+    strict_baseline = strict_root / "custom-baseline.json"
+    assert (
+        pbip_mod.main(
+            [
+                "--root",
+                str(strict_root),
+                "--strict-var-return",
+                "--baseline",
+                str(strict_baseline),
+                "--write-baseline",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert (
+        pbip_mod.main(
+            [
+                "--root",
+                str(strict_root),
+                "--strict-var-return",
+                "--baseline",
+                str(strict_baseline),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+
+def _snapshot_tree(base: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(base).as_posix(): path.read_bytes()
+        for path in sorted(base.rglob("*"))
+        if path.is_file()
+    }
+
+
+def test_pbip_write_baseline_refuses_sensitive_or_invalid_targets(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    proj = tmp_path / "proj"
+    tables_dir = proj / "Modelo.SemanticModel" / "definition" / "tables"
+    tables_dir.mkdir(parents=True)
+    (proj / ".git").mkdir()
+    (tables_dir / "Medidas.tmdl").write_text(
+        "table Medidas\n\tmeasure Simples = [A] / [B]\n", encoding="utf-8"
+    )
+    (proj / "harness").mkdir()
+    (proj / "harness" / "core.toml").write_text("# core\n", encoding="utf-8")
+    (proj / "harness" / "baseline.json").write_text('{"controls": []}\n', encoding="utf-8")
+    (proj / "scripts" / "harness").mkdir(parents=True)
+    (proj / "scripts" / "harness" / "x.json").write_text("{}\n", encoding="utf-8")
+    (proj / ".agents").mkdir()
+    (proj / ".agents" / "hooks.json").write_text('{"hooks": []}\n', encoding="utf-8")
+    (proj / "foreign.json").write_text('{"a": 1}\n', encoding="utf-8")
+    (proj / "mcp_config.json").write_text('{"version": 1, "entries": []}\n', encoding="utf-8")
+
+    root = str(proj)
+    refused: list[list[str]] = [
+        ["--root", root, "--baseline", "harness/core.toml", "--write-baseline"],
+        ["--root", root, "--baseline", "notes.txt", "--write-baseline"],
+        ["--root", root, "--baseline", "harness/baseline.json", "--write-baseline"],
+        ["--root", root, "--baseline", ".agents/hooks.json", "--write-baseline"],
+        ["--root", root, "--baseline", ".claude/settings.json", "--write-baseline"],
+        ["--root", root, "--baseline", "sub/.hidden/x.json", "--write-baseline"],
+        ["--root", root, "--baseline", "scripts/harness/x.json", "--write-baseline"],
+        ["--root", root, "--baseline", ".git/b.json", "--write-baseline"],
+        ["--root", root, "--baseline", "mcp_config.json", "--write-baseline"],
+        ["--root", root, "--baseline", "foreign.json", "--write-baseline"],
+        ["--root", root, "--baseline", "harness/x.json:evil.json", "--write-baseline"],
+        ["--root", root, "--baseline", "harness/baseline.json:x.json", "--write-baseline"],
+        [
+            "--root",
+            root,
+            "--write-baseline",
+            str(proj / "Modelo.SemanticModel"),
+        ],
+    ]
+    for argv in refused:
+        before = _snapshot_tree(tmp_path)
+        assert pbip_mod.main(argv) == 1, argv
+        assert _snapshot_tree(tmp_path) == before, argv
+        assert "[pbip-sanity]" in capsys.readouterr().err, argv
+
+    # Raiz sem .git recusa (inclusive --root dentro de diretorio de configuracao) e uma home
+    # simulada com .gemini/config tambem; nenhuma delas tem .git como ancestral.
+    nogit = tmp_path / "nogit"
+    nogit_tables = nogit / "Modelo.SemanticModel" / "definition" / "tables"
+    nogit_tables.mkdir(parents=True)
+    (nogit_tables / "M.tmdl").write_text("table M\n\tmeasure S = [A] / [B]\n", encoding="utf-8")
+    (nogit / ".agents").mkdir()
+    (nogit / ".agents" / "hooks.json").write_text('{"hooks": []}\n', encoding="utf-8")
+    home = tmp_path / "home"
+    (home / ".gemini" / "config").mkdir(parents=True)
+    (home / ".gemini" / "config" / "mcp_config.json").write_text("{}\n", encoding="utf-8")
+    no_git_argvs = [
+        ["--root", str(nogit), "--write-baseline"],
+        ["--root", str(nogit / ".agents"), "--baseline", "hooks.json", "--write-baseline"],
+        ["--root", str(home), "--write-baseline"],
+    ]
+    for argv in no_git_argvs:
+        before = _snapshot_tree(tmp_path)
+        assert pbip_mod.main(argv) == 1, argv
+        assert _snapshot_tree(tmp_path) == before, argv
+        assert "[pbip-sanity]" in capsys.readouterr().err, argv
+
+    # Gravacao padrao e regravacao de baseline valida continuam funcionando.
+    assert pbip_mod.main(["--root", root, "--write-baseline"]) == 0
+    assert pbip_mod.main(["--root", root, "--write-baseline"]) == 0
+    assert pbip_mod.main(["--root", root, "--baseline", "custom.json", "--write-baseline"]) == 0
+    capsys.readouterr()
+    assert (proj / "harness" / "pbip-sanity-baseline.json").is_file()
+    assert (proj / "custom.json").is_file()
+
+    # Worktree vinculada (.git e ARQUIVO) sob componente oculto acima da raiz e permitida.
+    repo = tmp_path / "repo"
+    wt_root = repo / ".claude" / "worktrees" / "wt1"
+    wt_tables = wt_root / "Modelo.SemanticModel" / "definition" / "tables"
+    wt_tables.mkdir(parents=True)
+    (wt_root / ".git").write_text("gitdir: /sintetico/repo/.git/worktrees/wt1\n", encoding="utf-8")
+    (wt_tables / "Medidas.tmdl").write_text(
+        "table Medidas\n\tmeasure Simples = [A] / [B]\n", encoding="utf-8"
+    )
+    assert pbip_mod.main(["--root", str(wt_root), "--write-baseline"]) == 0
+    capsys.readouterr()
+    assert (wt_root / "harness" / "pbip-sanity-baseline.json").is_file()
+
+
+def test_pbip_utf8_output_with_accented_path_under_cp1252(tmp_path: Path) -> None:
+    tmdl = tmp_path / "Métricas B2C.tmdl"
+    tmdl.write_text("table Metricas\n\tmeasure Taxa = [a] / [b]\n", encoding="utf-8")
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "harness/packs/bi-pbip/scripts/check_pbip_sanity.py"),
+            "--root",
+            str(tmp_path),
+        ],
+        env={**os.environ, "PYTHONIOENCODING": "cp1252"},
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+    stdout_text = proc.stdout.decode("utf-8", errors="strict")
+    stderr_text = proc.stderr.decode("utf-8", errors="strict")
+    assert proc.returncode == 1
+    assert "Métricas B2C.tmdl" in stderr_text
+    assert "\ufffd" not in stdout_text + stderr_text
