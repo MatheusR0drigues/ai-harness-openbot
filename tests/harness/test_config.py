@@ -441,3 +441,182 @@ def test_load_supports_external_harness_root_fallback(tmp_path: Path) -> None:
     assert cfg.project_name == "external-target"
     assert cfg.packs == ("python",)
     assert [g.name for g in cfg.gates] == ["secrets", "lint"]
+
+
+def test_safe_value_patterns_are_compiled(tmp_path: Path) -> None:
+    text = '[secrets]\nsafe_value_patterns = ["databricks_[a-z0-9_]+"]\n'
+
+    cfg = config.load(write(tmp_path, text))
+
+    assert cfg.safe_value_patterns[0].fullmatch("databricks_key_name")
+    assert cfg.safe_value_patterns[0].fullmatch("databricks_key_name!") is None
+
+
+def test_safe_value_patterns_default_to_empty(tmp_path: Path) -> None:
+    assert config.load(write(tmp_path, "[secrets]\n")).safe_value_patterns == ()
+
+
+@pytest.mark.parametrize(
+    ("entries", "message"),
+    [
+        ('["databricks_[a-z]+", 3]', r"safe_value_patterns\[1\] must be a string"),
+        ('["databricks_[a-z]+", "("]', r"safe_value_patterns\[1\] must be a literal prefix"),
+    ],
+)
+def test_invalid_safe_value_patterns_are_rejected_with_index(
+    tmp_path: Path, entries: str, message: str
+) -> None:
+    text = "[secrets]\nsafe_value_patterns = " + entries + "\n"
+
+    with pytest.raises(ConfigError, match=message):
+        config.load(write(tmp_path, text))
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        ".*",
+        ".+",
+        "(a|a)+$",
+        "abc[a-z]+",
+        "databricks_[a-z]+[0-9]+",
+        r"databricks_\w+",
+        r"databricks_[a-z\]]+",
+        "databricks_[a-z[0-9]]+",
+        "databricks_[a-z]{4294967296}",
+        "databricks_[a-z]",
+        "databricks_[]+",
+    ],
+)
+def test_safe_value_patterns_outside_the_restricted_grammar_are_rejected(
+    tmp_path: Path, entry: str
+) -> None:
+    text = "[secrets]\nsafe_value_patterns = ['" + entry + "']\n"
+
+    with pytest.raises(ConfigError, match=r"safe_value_patterns\[0\] must be a literal prefix"):
+        config.load(write(tmp_path, text))
+
+
+@pytest.mark.parametrize(
+    "entry", ["databricks_[a-z0-9_]+", "vault/[a-z0-9-]{1,64}", "key_[a-z0-9_.]*"]
+)
+def test_safe_value_patterns_inside_the_restricted_grammar_are_accepted(
+    tmp_path: Path, entry: str
+) -> None:
+    text = "[secrets]\nsafe_value_patterns = ['" + entry + "']\n"
+
+    assert len(config.load(write(tmp_path, text)).safe_value_patterns) == 1
+
+
+def test_safe_value_pattern_prefix_is_literal_not_a_wildcard(tmp_path: Path) -> None:
+    text = "[secrets]\nsafe_value_patterns = ['ab.c[a-z]+']\n"
+
+    pattern = config.load(write(tmp_path, text)).safe_value_patterns[0]
+
+    assert pattern.fullmatch("ab.cdef")
+    assert pattern.fullmatch("abXcdef") is None
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "abcd[^~]*",
+        "abcd[ -~]+",
+        "abcd[a&&b]+",
+        "abcd[a-z--0]+",
+        "abcd[a-Z]+",
+        "databricks_[a-z0-9_,]+",
+    ],
+)
+def test_safe_value_pattern_classes_must_be_positive_alphanumeric(
+    tmp_path: Path, entry: str
+) -> None:
+    text = "[secrets]\nsafe_value_patterns = ['" + entry + "']\n"
+
+    with pytest.raises(ConfigError, match=r"safe_value_patterns\[0\] must be a literal prefix"):
+        config.load(write(tmp_path, text))
+
+
+@pytest.mark.parametrize(
+    ("entry", "prefix"),
+    [
+        ("eyJh[A-Za-z0-9]+", "eyJ"),
+        ("sk_live_[A-Za-z0-9]+", "sk_live_"),
+        ("ya29.[a-z]+", "ya29."),
+        ("AKIA[A-Z0-9]+", "AKIA"),
+        ("GHP_[a-z0-9]+", "ghp_"),
+    ],
+)
+def test_safe_value_patterns_with_a_known_token_prefix_are_rejected(
+    tmp_path: Path, entry: str, prefix: str
+) -> None:
+    text = "[secrets]\nsafe_value_patterns = ['" + entry + "']\n"
+    message = r"safe_value_patterns\[0\] starts with a known token prefix \(" + prefix
+
+    with pytest.raises(ConfigError, match=message):
+        config.load(write(tmp_path, text))
+
+
+def test_safe_value_pattern_that_passes_the_grammar_but_not_the_compiler_is_rejected(
+    tmp_path: Path,
+) -> None:
+    text = "[secrets]\nsafe_value_patterns = ['databricks_[a-z]+', 'abcd[z-a]+']\n"
+
+    with pytest.raises(ConfigError, match=r"safe_value_patterns\[1\] is not a valid regex"):
+        config.load(write(tmp_path, text))
+
+
+@pytest.mark.parametrize(
+    ("entry", "prefix"),
+    [
+        ("sk_l[a-z_A-Z0-9]+", "sk_live_"),
+        ("glpa[a-z-]+", "glpat-"),
+        ("GITHUB_P[a-z_]+", "github_pat_"),
+    ],
+)
+def test_safe_value_patterns_that_are_a_prefix_of_a_known_token_prefix_are_rejected(
+    tmp_path: Path, entry: str, prefix: str
+) -> None:
+    text = "[secrets]\nsafe_value_patterns = ['" + entry + "']\n"
+    message = r"safe_value_patterns\[0\] starts with a known token prefix \(" + prefix
+
+    with pytest.raises(ConfigError, match=message):
+        config.load(write(tmp_path, text))
+
+
+@pytest.mark.parametrize("entry", ["github_repo_[a-z]+", "databricks_[a-z0-9_]+"])
+def test_safe_value_patterns_unrelated_to_known_token_prefixes_are_accepted(
+    tmp_path: Path, entry: str
+) -> None:
+    text = "[secrets]\nsafe_value_patterns = ['" + entry + "']\n"
+
+    assert len(config.load(write(tmp_path, text)).safe_value_patterns) == 1
+
+
+def test_safe_value_pattern_quantifier_rejects_non_ascii_digits(tmp_path: Path) -> None:
+    text = "[secrets]\nsafe_value_patterns = ['databricks_[a-z]+', 'abcd[a-z]{٣}']\n"
+
+    with pytest.raises(ConfigError, match=r"safe_value_patterns\[1\] must be a literal prefix"):
+        config.load(write(tmp_path, text))
+
+
+@pytest.mark.parametrize(
+    ("entry", "prefix"),
+    [
+        ("shpat_[a-f0-9]{32}", "shpat_"),
+        ("whsec_[A-Za-z0-9]+", "whsec_"),
+        ("SG.ab[A-Za-z0-9_.]+", "sg."),
+        ("dop_v1_[a-f0-9]+", "dop_v1_"),
+        ("xapp-[A-Za-z0-9-]+", "xapp-"),
+        ("glsa_[A-Za-z0-9_]+", "glsa_"),
+        ("rk_test_[A-Za-z0-9]+", "rk_test_"),
+    ],
+)
+def test_safe_value_patterns_with_a_provider_token_prefix_are_rejected(
+    tmp_path: Path, entry: str, prefix: str
+) -> None:
+    text = "[secrets]\nsafe_value_patterns = ['" + entry + "']\n"
+    message = r"safe_value_patterns\[0\] starts with a known token prefix \(" + prefix
+
+    with pytest.raises(ConfigError, match=message):
+        config.load(write(tmp_path, text))

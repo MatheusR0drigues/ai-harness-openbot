@@ -55,7 +55,7 @@ PACKS_KEYS = frozenset({"enabled"})
 AGENTS_KEYS = frozenset({"allow_override"})
 INIT_KEYS = frozenset({"skip_templates"})
 INIT_TEMPLATE_NAMES = ("anti-patterns", "product", "structure", "tech")
-SECRETS_KEYS = frozenset({"extra_patterns", "exempt_paths", "safe_values"})
+SECRETS_KEYS = frozenset({"extra_patterns", "exempt_paths", "safe_values", "safe_value_patterns"})
 SCAN_KEYS = frozenset({"include", "exempt_paths"})
 CONTROLS_KEYS = frozenset({"required_gates", "required_guards"})
 PATTERN_KEYS = frozenset({"name", "regex"})
@@ -122,6 +122,7 @@ class HarnessConfig:
     gates: tuple[Gate, ...]
     packs: tuple[str, ...] = ()
     safe_values: tuple[str, ...] = ()
+    safe_value_patterns: tuple[re.Pattern[str], ...] = ()
     untrusted: ScanSettings = ScanSettings()
     code_risks: ScanSettings = ScanSettings()
     comments: ScanSettings = ScanSettings()
@@ -229,6 +230,82 @@ def _parse_patterns(value: object) -> tuple[SecretPattern, ...]:
         except re.error as exc:
             raise ConfigError(f"{where}: invalid regex `{source}`: {exc}") from exc
     return tuple(patterns)
+
+
+# Grammar of a project safe-value pattern: a literal prefix, then one positive character class
+# (alphanumeric ranges within one range, `_ . /`, optional trailing `-`) with a bounded quantifier.
+# It is matched before any `re.compile`, so a project can never declare a catastrophic or
+# match-everything regex (`.*`, `(a|a)+$`, `[^@]*`, `[ -~]+`).
+_SAFE_VALUE_PATTERN_GRAMMAR = re.compile(
+    r"([A-Za-z0-9_.:/-]{4,64})"
+    r"(\[(?:[a-z]-[a-z]|[A-Z]-[A-Z]|[0-9]-[0-9]|[A-Za-z0-9_./])+-?\])"
+    r"(\+|\*|\{[0-9]{1,4}(?:,[0-9]{1,4})?\})"
+)
+# Prefixes of well-known token formats: a project may never declare them "safe".
+_KNOWN_TOKEN_PREFIXES = (
+    "eyJ",
+    "sk-",
+    "sk_live_",
+    "sk_test_",
+    "rk_live_",
+    "ya29.",
+    "glpat-",
+    "xox",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "AKIA",
+    "ASIA",
+    "AIza",
+    "dapi",
+    "npm_",
+    "pypi-",
+    "hf_",
+    "shpat_",
+    "whsec_",
+    "sg.",
+    "dop_v1_",
+    "xapp-",
+    "glsa_",
+    "rk_test_",
+)
+
+
+def _parse_safe_value_patterns(value: object) -> tuple[re.Pattern[str], ...]:
+    if not isinstance(value, list):
+        raise ConfigError("secrets.safe_value_patterns must be a list of strings")
+    compiled: list[re.Pattern[str]] = []
+    for index, raw in enumerate(cast(list[object], value)):
+        where = f"secrets.safe_value_patterns[{index}]"
+        if not isinstance(raw, str):
+            raise ConfigError(f"{where} must be a string")
+        grammar = _SAFE_VALUE_PATTERN_GRAMMAR.fullmatch(raw)
+        if grammar is None:
+            raise ConfigError(
+                f"{where} must be a literal prefix (4-64 chars of [A-Za-z0-9_.:/-]) followed by "
+                "one [...] class and a +, *, {n} or {n,m} quantifier"
+            )
+        literal = grammar.group(1).lower()
+        known = next(
+            (
+                p
+                for p in _KNOWN_TOKEN_PREFIXES
+                if literal.startswith(p.lower()) or p.lower().startswith(literal)
+            ),
+            None,
+        )
+        if known is not None:
+            raise ConfigError(f"{where} starts with a known token prefix ({known})")
+        try:
+            compiled.append(
+                re.compile(re.escape(grammar.group(1)) + grammar.group(2) + grammar.group(3))
+            )
+        except re.error as exc:
+            raise ConfigError(f"{where} is not a valid regex: {exc}") from exc
+    return tuple(compiled)
 
 
 def _parse_packs(value: object) -> tuple[str, ...]:
@@ -345,6 +422,7 @@ def parse(data: dict[str, object]) -> HarnessConfig:
         safe_values=_str_list(
             secrets.get("safe_values", []), "secrets.safe_values", allow_empty=True
         ),
+        safe_value_patterns=_parse_safe_value_patterns(secrets.get("safe_value_patterns", [])),
         extra_patterns=_parse_patterns(secrets.get("extra_patterns", [])),
         gates=gates,
         untrusted=_parse_scan(data.get("untrusted", {}), "untrusted"),

@@ -202,3 +202,17 @@ def test_repository_baseline_covers_every_guard() -> None:
 
 def test_repository_controls_are_intact() -> None:
     assert check_controls.main([]) == 0
+
+
+def test_main_lists_every_active_safe_value_pattern(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = "[secrets]\nsafe_value_patterns = ['databricks_[a-z0-9_]+']\n" + PROJECT_GATE
+    cfg_path = write_split(
+        tmp_path, CORE_GATE + '[controls]\nrequired_gates = ["secrets"]\n', project
+    )
+
+    code = check_controls.main([], root=tmp_path, config_path=cfg_path)
+
+    assert code == 0
+    assert "  safe value pattern [secrets]: databricks_[a-z0-9_]+" in capsys.readouterr().out

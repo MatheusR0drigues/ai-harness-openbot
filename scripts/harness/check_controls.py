@@ -124,6 +124,8 @@ def main(
     print(f"CONTROLS INTACT ({gate_count} gate(s), {guard_count} guard(s))")
     for section, prefix in exempt_scopes(cfg):
         print(f"  exempt path [{section}]: {prefix}")
+    for pattern in cfg.safe_value_patterns:
+        print(f"  safe value pattern [secrets]: {pattern.pattern}")
     for rel, total in sorted(markers.items()):
         print(f"  exception markers: {rel} ({total})")
     return 0

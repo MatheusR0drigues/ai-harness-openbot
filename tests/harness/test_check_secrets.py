@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 import check_secrets
@@ -18,7 +20,7 @@ from config_fixtures import write_core
 AWS_KEY = "AKIA" + "ABCDEFGHIJKLMNOP"
 GITHUB_TOKEN = "ghp" + "_" + "a" * 36
 PRIVATE_KEY = "-----BEGIN " + "RSA PRIVATE KEY-----"
-URL_WITH_PASSWORD = "postgres" + "://user:" + "hunter2" + "@db.example.com/app"
+URL_WITH_PASSWORD = "post" + "gres" + "://user:" + "hunter2" + "@db.example.com/app"
 ASSIGNMENT = "api_key = '" + "x" * 20 + "'"
 GCP_API_KEY = "AIza" + "0123456789abcdef" + "0123456789abcdefXYZ"
 GCP_OAUTH = "1//0" + "A" * 24
@@ -523,3 +525,320 @@ def test_main_diff_ignores_legacy_committed_secret_and_catches_new_diff_secret(
     assert check_secrets.main(["--diff", "--base", "HEAD", "--repo-root", str(tmp_path)]) == 1
     out = capsys.readouterr().out
     assert "new.py:1: [aws-access-key-id]" in out
+
+
+ADVERSARIAL_UNITS = [
+    "a_",
+    "a.",
+    "a-",
+    "a:",
+    "a=",
+    "a://",
+    "a:a@",
+    '"a',
+    "password=",
+    "sk-",
+    "xoxb-",
+    "Bearer ",
+    "Bearer a",
+    '"type":"service_' + 'account",',
+    '"type":"service_' + 'account","private_key":',
+]
+
+
+MAX_SCAN_SECONDS = 2.0
+MAX_GROWTH = 3.0
+ATTEMPTS = 5
+
+
+def _scan_seconds(unit: str, size: int) -> float:
+    line = unit * (size // len(unit))
+    started = time.perf_counter()
+    check_secrets.scan_text(line, "a.py")
+    return time.perf_counter() - started
+
+
+@pytest.mark.parametrize("unit", ADVERSARIAL_UNITS)
+def test_builtin_rules_are_linear_on_adversarial_lines(unit: str) -> None:
+    # Early exit: the first measurement within the limit proves it; retries only absorb load.
+    best_200k = min(_first_under(lambda: _scan_seconds(unit, 200_000), MAX_SCAN_SECONDS))
+    ratios: list[float] = []
+    for _ in range(ATTEMPTS):
+        t_100k = _scan_seconds(unit, 100_000)
+        ratios.append(_scan_seconds(unit, 200_000) / max(t_100k, 0.005))
+        if ratios[-1] <= MAX_GROWTH:
+            break
+
+    assert best_200k < MAX_SCAN_SECONDS
+    assert ratios[-1] <= MAX_GROWTH
+
+
+YAML_ADVERSARIAL_UNITS = ["a_", "- password: ", "export password="]
+
+
+@pytest.mark.parametrize("unit", YAML_ADVERSARIAL_UNITS)
+def test_unquoted_assignment_rule_is_linear_on_adversarial_yaml_lines(unit: str) -> None:
+    def seconds(size: int) -> float:
+        line = unit * (size // len(unit))
+        started = time.perf_counter()
+        check_secrets.scan_text(line, "c.yml")
+        return time.perf_counter() - started
+
+    best_200k = min(_first_under(lambda: seconds(200_000), MAX_SCAN_SECONDS))
+    ratios: list[float] = []
+    for _ in range(ATTEMPTS):
+        ratios.append(seconds(200_000) / max(seconds(100_000), 0.005))
+        if ratios[-1] <= MAX_GROWTH:
+            break
+
+    assert best_200k < MAX_SCAN_SECONDS
+    assert ratios[-1] <= MAX_GROWTH
+
+
+def _first_under(measure: Callable[[], float], limit: float) -> list[float]:
+    timings: list[float] = []
+    for _ in range(ATTEMPTS):
+        timings.append(measure())
+        if timings[-1] < limit:
+            break
+    return timings
+
+
+@pytest.mark.parametrize(
+    ("tail", "rule"),
+    [(AWS_KEY, "aws-access-key-id"), (f"api_key = '{'x' * 20}'", "generic-secret-assignment")],
+)
+def test_long_line_is_scanned_to_the_end(tail: str, rule: str) -> None:
+    line = "# " + "z" * 200_000 + " " + tail
+
+    findings = check_secrets.scan_text(line, "a.py")
+
+    assert [f.rule for f in findings] == [rule]
+
+
+BEARER_VALUE = "abcDEF1234" + "ghijKLMN5678"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'headers = {{"Authorization": "Bearer {BEARER_VALUE}"}}',
+        f"Authorization: Bearer {BEARER_VALUE}",
+        f'h = "Bearer {BEARER_VALUE}"',
+    ],
+)
+def test_bearer_token_is_detected_in_header_dict_and_string(line: str) -> None:
+    findings = check_secrets.scan_text(f"first\n{line}\n", "a.py")
+
+    assert [(f.line, f.rule) for f in findings] == [(2, "bearer-token")]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'h = f"Bearer {token}"',
+        'h = "Bearer ${TOKEN}"',
+        'h = "Bearer $TOKEN"',
+        'h = "Bearer " + token',
+        "Authorization: Bearer <token>",
+        'h = "Bearer ' + "abcdefgh12" + 'abcde"',
+        'h = "Bearer authentication_scheme"',
+    ],
+)
+def test_bearer_token_ignores_interpolation_short_and_digitless_values(line: str) -> None:
+    findings = check_secrets.scan_text(line, "a.py")
+
+    assert "bearer-token" not in [f.rule for f in findings]
+
+
+PW = "pass" + "word"
+TOK = "to" + "ken"
+APIK = "api" + "_key"
+SECRET8 = "Zq8w" + "Lm2X"
+SECRET12 = SECRET8 + "p9Rt"
+
+
+def _rules(line: str, path: str = "a.py") -> list[str]:
+    return [f.rule for f in check_secrets.scan_text(line, path)]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "jdbc:mysql://user:$" + "abcDef123@host",
+        "JDBC:MYSQL://user:" + "Sup3rS3cret@host",
+    ],
+)
+def test_password_in_url_detects_dollar_lowercase_and_uppercase_scheme(line: str) -> None:
+    assert _rules(line) == ["password-in-url"]
+
+
+@pytest.mark.parametrize("password", ["$PASS", "${PASS}", "$(cmd)"])
+def test_password_in_url_ignores_uppercase_variable_and_substitution(password: str) -> None:
+    assert _rules("jdbc:mysql://user:" + password + "@host") == []
+
+
+def test_unquoted_yaml_list_item_is_detected_only_where_unquoted_is_allowed() -> None:
+    line = "  - " + PW + ": " + SECRET12
+
+    assert _rules(line, "ci.yml") == ["unquoted-secret-assignment"]
+    assert "unquoted-secret-assignment" not in _rules(line, "ci.py")
+
+
+def test_escaped_quote_assignment_is_detected_in_notebook_json() -> None:
+    bs = chr(92)
+    line = bs + '"' + PW + bs + '": ' + bs + '"' + SECRET12 + bs + '"'
+
+    assert _rules(line, "n.ipynb") == ["generic-secret-assignment"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '"' + PW + '": "' + SECRET8 + '"',
+        "db_" + PW + ' = "' + SECRET8 + '"',
+        "pwd = '" + "a/b/c/d/" + "'",
+        "client_secret = '" + SECRET8 + "'",
+        "clientsecret = '" + SECRET8 + "'",
+        "passwd = '" + SECRET8 + "'",
+        "senha = '" + SECRET8 + "'",
+    ],
+)
+def test_password_family_min_length_8(line: str) -> None:
+    assert _rules(line) == ["generic-secret-assignment"]
+
+
+def test_token_field_still_requires_12() -> None:
+    assert _rules(TOK + ' = "' + SECRET12[:11] + '"') == []
+    assert _rules(TOK + ' = "' + SECRET12 + '"') == ["generic-secret-assignment"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        PW + ' = "MY_SECRET_NAME"',
+        PW + ' = "********"',
+        PW + ' = "Placeholder"',
+        PW + ' = "changeme"',
+        PW + ' = "redacted"',
+    ],
+)
+def test_generic_exclusions_are_not_reported(line: str) -> None:
+    assert _rules(line) == []
+
+
+def test_generic_exclusion_is_case_sensitive_for_variable_names() -> None:
+    assert _rules(PW + ' = "my_secret_name"') == ["generic-secret-assignment"]
+
+
+VAULT_KEY = "databricks_" + "moskit_key_name"
+VAULT_PATTERNS = (re.compile("databricks_[a-z0-9_]+"),)
+
+
+def test_safe_value_patterns_release_a_vault_key_name_by_fullmatch() -> None:
+    line = "token = '" + VAULT_KEY + "'\n"
+
+    assert _rules(line) == ["generic-secret-assignment"]
+    assert check_secrets.scan_text(line, "a.py", safe_patterns=VAULT_PATTERNS) == []
+
+
+def test_safe_value_patterns_do_not_release_a_longer_value() -> None:
+    line = "token = '" + VAULT_KEY + "!'\n"
+
+    findings = check_secrets.scan_text(line, "a.py", safe_patterns=VAULT_PATTERNS)
+
+    assert [f.rule for f in findings] == ["generic-secret-assignment"]
+
+
+def test_safe_value_patterns_never_release_a_provider_format_rule() -> None:
+    line = "token = '" + GITHUB_TOKEN + "'\n"
+
+    findings = check_secrets.scan_text(line, "a.py", safe_patterns=(re.compile(".*"),))
+
+    assert [f.rule for f in findings] == ["github-token"]
+
+
+def test_empty_safe_value_patterns_keep_the_same_findings() -> None:
+    text = "token = '" + VAULT_KEY + "'\nk = " + AWS_KEY + "\n"
+
+    assert check_secrets.scan_text(text, "a.py", safe_patterns=()) == check_secrets.scan_text(
+        text, "a.py"
+    )
+
+
+def test_scan_diff_text_honors_safe_value_patterns() -> None:
+    diff = (
+        "diff --git a/src/app.py b/src/app.py\n"
+        "--- a/src/app.py\n"
+        "+++ b/src/app.py\n"
+        "@@ -0,0 +1 @@\n"
+        "+token = '" + VAULT_KEY + "'\n"
+    )
+
+    assert [f.rule for f in check_secrets.scan_diff_text(diff)] == ["generic-secret-assignment"]
+    assert check_secrets.scan_diff_text(diff, safe_patterns=VAULT_PATTERNS) == []
+
+
+def write_safe_pattern_settings(root: Path, entries: str) -> Path:
+    write_core(root)
+    cfg = root / "harness.toml"
+    cfg.write_text("[secrets]\nsafe_value_patterns = " + entries + "\n", encoding="utf-8")
+    return cfg
+
+
+def test_main_honors_safe_value_patterns_from_harness_toml(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = make_repo(tmp_path)
+    cfg = write_safe_pattern_settings(root, '["databricks_[a-z0-9_]+"]')
+    (root / "a.py").write_text("token = '" + VAULT_KEY + "'\n", encoding="utf-8")
+
+    code = check_secrets.main([str(root / "a.py")], root=root, config_path=cfg)
+
+    assert code == 0
+    assert "SECRET SCAN PASSED" in capsys.readouterr().out
+
+
+def test_main_fails_with_config_error_on_invalid_safe_value_pattern(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = make_repo(tmp_path)
+    cfg = write_safe_pattern_settings(root, '["("]')
+
+    code = check_secrets.main([], root=root, config_path=cfg)
+
+    assert code == 1
+    assert "HARNESS CONFIG INVALID" in capsys.readouterr().out
+
+
+def test_generic_exclusions_are_anchored_on_the_closing_quote() -> None:
+    assert _rules(PW + ' = "changeme123"') == ["generic-secret-assignment"]
+    assert _rules(PW + ' = "redacted_9x"') == ["generic-secret-assignment"]
+
+
+@pytest.mark.parametrize(
+    ("line", "pattern", "rule"),
+    [
+        ('h = "Bearer ' + BEARER_VALUE + '"', "abcD[A-Za-z0-9]+", "bearer-token"),
+        ("url = '" + AZURE_SAS + "'", "A1b2[A-Za-z0-9]+", "azure-sas-token"),
+        (URL_WITH_PASSWORD, "hunt[a-z0-9]+", "password-in-url"),
+        (
+            "Server=db;User Id=app;Password=" + "hunter2" + "xyz9;",
+            "hunt[a-z0-9]+",
+            "connection-string-credential",
+        ),
+    ],
+)
+def test_safe_value_patterns_never_release_non_generic_value_rules(
+    line: str, pattern: str, rule: str
+) -> None:
+    findings = check_secrets.scan_text(line, "a.py", safe_patterns=(re.compile(pattern),))
+
+    assert [f.rule for f in findings] == [rule]
+
+
+def test_safe_value_patterns_release_the_unquoted_assignment_too() -> None:
+    line = "TOKEN=" + VAULT_KEY + "\n"
+
+    assert _rules(line, "run.sh") == ["unquoted-secret-assignment"]
+    assert check_secrets.scan_text(line, "run.sh", safe_patterns=VAULT_PATTERNS) == []

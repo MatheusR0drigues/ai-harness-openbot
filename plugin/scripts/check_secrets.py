@@ -1,7 +1,7 @@
 """Stdlib-only secret scanner (computational sensor).
 
 Detects credential patterns (generic, cloud/GCP, provider tokens, connection
-strings, Azure SAS URLs, and unquoted shell/config assignments) as well as
+strings, Bearer tokens, Azure SAS URLs, and unquoted shell/config assignments) as well as
 unignored sensitive files (.env, *.pem, *.key, *.tfstate, ...). Exposes
 `scan_text` so PreToolUse guards can block secrets before touching disk.
 
@@ -19,6 +19,7 @@ spanning lines of a multiline finding).
 from __future__ import annotations
 
 import argparse
+import bisect
 import fnmatch
 import importlib
 import os
@@ -110,10 +111,31 @@ SENSITIVE_FILE_GLOBS = (
 SENSITIVE_FILE_EXCEPTIONS = frozenset({".env.example", ".env.test"})
 UNQUOTED_EXTENSIONS = frozenset({".sh", ".env", ".ini", ".cfg", ".yml", ".yaml", ".toml"})
 
-_FIELD_PREFIX = (
-    r"(?<![A-Za-z0-9])[\w.-]*?"
-    r"(?:client_?secret|clientsecret|api_?key|apikey|secret(?:_?key)?|"
-    r"access_?token|refresh_?token|token|passw(?:or)?d|senha)"
+# Linear field name: the lookbehind starts the search at an identifier boundary, the lookahead
+# confirms the name ends in a sensitive word and the possessive quantifier consumes it once.
+# The `pw` group marks the password family (shorter values are credentials there).
+_FIELD_NAME = (
+    r"(?<![\w.-])(?=[\w.-]*?"
+    r"(?:(?P<pw>passw(?:or)?d|pwd|senha|client_?secret|clientsecret)|"
+    r"api_?key|apikey|secret(?:_?key)?|access_?token|refresh_?token|token)"
+    r"(?![\w.-]))[\w.-]*+"
+)
+_QUOTE = r"(?:\\?[\"'])"
+_VALUE_CHAR = r"(?:\\(?![\"'])|[^\"'\\\s])"
+_NOT_PLACEHOLDER = (
+    r"(?!(?-i:[A-Z][A-Z0-9]*_[A-Z0-9_]+)"
+    + _QUOTE
+    + r"|\*{3,}"
+    + _QUOTE
+    + r"|(?:placeholder|changeme|redacted)"
+    + _QUOTE
+    + r")"
+)
+_PRIVATE_KEY_FIELD = re.compile(r"\"private_key\"\s*:")
+
+_URL_SAFE_VALUE = re.compile(
+    r"^(?:<[^>]+>|\$\{[\w.:-]+\}|\$\{\{.*\}\}|\$\([^)]+\)|\$[A-Z_][A-Z0-9_]*|"
+    r"\{[A-Za-z_][\w.:-]*\}|%\([^)]+\)s)$"
 )
 
 _SYNTACTIC_SAFE_VALUE = re.compile(
@@ -148,13 +170,17 @@ BUILTIN_PATTERNS: tuple[_BuiltinRule, ...] = (
     ),
     _BuiltinRule(
         "provider-token",
-        re.compile(r"\b(?:sk-[A-Za-z0-9_-]{32,}|xox[baprs]-[A-Za-z0-9-]{10,}|dapi[0-9a-f]{32})\b"),
+        re.compile(
+            r"\b(?:(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{32,}|"
+            r"(?<![A-Za-z0-9_-])xox[baprs]-[A-Za-z0-9-]{10,}|dapi[0-9a-f]{32})\b"
+        ),
     ),
     _BuiltinRule("gcp-api-key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     _BuiltinRule("gcp-oauth-refresh-token", re.compile(r"\b1//0[0-9A-Za-z_-]{20,}\b")),
     _BuiltinRule(
         "gcp-service-account-json",
-        re.compile(r"\"type\"\s*:\s*\"service_account\".*?\"private_key\"\s*:", re.DOTALL),
+        # Start marker only; `_service_account_starts` pairs it with a later `"private_key":`.
+        re.compile(r"\"type\"\s*:\s*\"service_account\""),
         multiline=True,
     ),
     _BuiltinRule(
@@ -164,33 +190,55 @@ BUILTIN_PATTERNS: tuple[_BuiltinRule, ...] = (
     ),
     _BuiltinRule(
         "password-in-url",
-        re.compile(r"\b[a-z][a-z0-9+.\-]*://([^\s'\"/:@{}<>]+:[^\s'\"/@{}<>]+)@"),
+        re.compile(
+            r"\b[a-z][a-z0-9+.\-]{0,31}://([^\s'\"/:@{}<>]{1,256}:[^\s'\"/@{}<>]{1,256})@",
+            re.IGNORECASE,
+        ),
         value_group=1,
     ),
     _BuiltinRule(
         "connection-string-credential",
         re.compile(
             r"(?<![\w$])(?:password|pwd|accountkey|sharedaccesskey)\s*=\s*"
-            r"([^;\"'\s(),[\]{}]{6,})(?=\s*[;\"'])",
+            r"([^;\"'\s(),[\]{}]{6,512}+)(?=\s*[;\"'])",
             re.IGNORECASE,
+        ),
+        value_group=1,
+    ),
+    _BuiltinRule(
+        "bearer-token",
+        re.compile(
+            r"(?<![\w-])(?i:bearer)[ \t]+(?=[A-Za-z0-9._~+/=-]*\d)([A-Za-z0-9._~+/=-]{16,}+)"
         ),
         value_group=1,
     ),
     _BuiltinRule(
         "generic-secret-assignment",
         re.compile(
-            _FIELD_PREFIX + r"\b[\"']?\s*[=:]\s*[\"']([^\"'\s]{12,})[\"']",
+            _FIELD_NAME
+            + _QUOTE
+            + r"?\s*[=:]\s*"
+            + _QUOTE
+            + _NOT_PLACEHOLDER
+            + r"((?(pw)"
+            + _VALUE_CHAR
+            + r"{8,}+|"
+            + _VALUE_CHAR
+            + r"{12,}+))"
+            + _QUOTE,
             re.IGNORECASE,
         ),
-        value_group=1,
+        value_group=2,
     ),
     _BuiltinRule(
         "unquoted-secret-assignment",
         re.compile(
-            r"^\s*(?:export\s+)?" + _FIELD_PREFIX + r"\s*[:=]\s*([^\s'\"#]{12,})\s*(?:#.*)?$",
+            r"^\s*(?:-\s+)?(?:export\s+)?"
+            + _FIELD_NAME
+            + r"\s*[:=]\s*([^\s'\"#]{12,}+)\s*(?:#.*)?$",
             re.IGNORECASE,
         ),
-        value_group=1,
+        value_group=2,
         unquoted_only=True,
     ),
 )
@@ -213,11 +261,28 @@ class Finding:
         return f"{location}: [{self.rule}]"
 
 
-def _is_safe_match(rule_name: str, candidate: str, safe_values: Sequence[str]) -> bool:
+_SERVICE_ACCOUNT_RULE = "gcp-service-account-json"
+# Project `safe_value_patterns` only release the generic assignment rules; every other rule
+# (provider formats, Bearer, URL, SAS, connection string) keeps `safe_values` only.
+_SAFE_PATTERN_RULES = frozenset({"generic-secret-assignment", "unquoted-secret-assignment"})
+
+
+def _is_safe_match(
+    rule_name: str,
+    candidate: str,
+    safe_values: Sequence[str],
+    safe_patterns: Sequence[re.Pattern[str]] = (),
+) -> bool:
     parts = [candidate]
     if rule_name == "password-in-url" and ":" in candidate:
         parts.append(candidate.split(":", 1)[1])
-    return any(part in safe_values or _SYNTACTIC_SAFE_VALUE.match(part) for part in parts)
+    safe_syntax = _URL_SAFE_VALUE if rule_name == "password-in-url" else _SYNTACTIC_SAFE_VALUE
+    return any(
+        part in safe_values
+        or safe_syntax.match(part)
+        or any(pattern.fullmatch(part) for pattern in safe_patterns)
+        for part in parts
+    )
 
 
 def _allows_unquoted(path: str) -> bool:
@@ -225,23 +290,49 @@ def _allows_unquoted(path: str) -> bool:
     return pure.suffix.lower() in UNQUOTED_EXTENSIONS or pure.name.startswith(".env")
 
 
+def _service_account_starts(start_marker: re.Pattern[str], text: str) -> Iterator[int]:
+    """Offsets where `start_marker` is followed, anywhere later, by a `"private_key":` field.
+
+    Same non-overlapping result as `start.*?private_key` with DOTALL, in two linear scans: each
+    start pairs with the first private_key beginning at or after the marker end.
+    """
+    private_keys = list(_PRIVATE_KEY_FIELD.finditer(text))
+    key_starts = [m.start() for m in private_keys]
+    previous_end = 0
+    for marker in start_marker.finditer(text):
+        if marker.start() < previous_end:
+            continue
+        index = bisect.bisect_left(key_starts, marker.end())
+        if index == len(private_keys):
+            return
+        previous_end = private_keys[index].end()
+        yield marker.start()
+
+
 def scan_text(
     text: str,
     path: str = "input",
     extra: Sequence[PatternRule] = (),
     safe_values: Sequence[str] = (),
+    safe_patterns: Sequence[re.Pattern[str]] = (),
 ) -> list[Finding]:
     lines = text.splitlines()
     findings: list[Finding] = []
 
     for rule in BUILTIN_PATTERNS:
-        if not rule.multiline:
+        if rule.name != _SERVICE_ACCOUNT_RULE:
             continue
-        for match in rule.regex.finditer(text):
-            start_line = text.count("\n", 0, match.start()) + 1
+        counted_to, start_line = 0, 1
+        marked_line, line_is_marked = 0, False
+        for start in _service_account_starts(rule.regex, text):
+            start_line += text.count("\n", counted_to, start)
+            counted_to = start
             # Only the line where the block starts may carry the marker: a marker further down
             # (or on an unrelated line above) never exempts a multiline credential.
-            if start_line <= len(lines) and ALLOW_MARKER in lines[start_line - 1]:
+            if start_line != marked_line:  # one scan per line: a long line may hold many matches
+                marked_line = start_line
+                line_is_marked = start_line <= len(lines) and ALLOW_MARKER in lines[start_line - 1]
+            if line_is_marked:
                 continue
             findings.append(Finding(path, start_line, rule.name))
 
@@ -255,7 +346,8 @@ def scan_text(
             for match in rule.regex.finditer(line):
                 if rule.value_group:
                     candidate = match.group(rule.value_group)
-                    if _is_safe_match(rule.name, candidate, safe_values):
+                    patterns = safe_patterns if rule.name in _SAFE_PATTERN_RULES else ()
+                    if _is_safe_match(rule.name, candidate, safe_values, patterns):
                         continue
                 findings.append(Finding(path, number, rule.name))
                 break
@@ -459,6 +551,7 @@ def scan_files(
     safe_values: Sequence[str] = (),
     tracked: TrackedFiles = git_tracked_files,
     explicit: bool = False,
+    safe_patterns: Sequence[re.Pattern[str]] = (),
 ) -> list[Finding]:
     """Scan files; `.gitignore` only skips files git confirms are untracked.
 
@@ -485,21 +578,26 @@ def scan_files(
             continue  # untracked local overrides and scratch never reach a commit
         text = read_text_file(path)
         if text is not None:
-            findings.extend(scan_text(text, rel, extra, safe_values))
+            findings.extend(scan_text(text, rel, extra, safe_values, safe_patterns))
     return findings
 
 
 def load_settings(
     config_path: Path | None = None,
-) -> tuple[tuple[str, ...], tuple[PatternRule, ...], tuple[str, ...]]:
+) -> tuple[
+    tuple[str, ...],
+    tuple[PatternRule, ...],
+    tuple[str, ...],
+    tuple[re.Pattern[str], ...],
+]:
     """Secret settings from harness.toml; standalone mode or missing file returns empty tuples."""
     if _CONFIG_MODULE is None:
-        return (), (), ()
+        return (), (), (), ()
     target = _CONFIG_MODULE.CONFIG_PATH if config_path is None else config_path
     if not isinstance(target, Path) or not target.is_file():
-        return (), (), ()
+        return (), (), (), ()
     cfg = _CONFIG_MODULE.load(target)
-    return cfg.exempt_paths, cfg.extra_patterns, cfg.safe_values
+    return cfg.exempt_paths, cfg.extra_patterns, cfg.safe_values, cfg.safe_value_patterns
 
 
 def expand_targets(args: Sequence[str], root: Path) -> list[Path]:
@@ -622,6 +720,7 @@ def scan_diff_text(
     exempt: Sequence[str] = (),
     extra: Sequence[PatternRule] = (),
     safe_values: Sequence[str] = (),
+    safe_patterns: Sequence[re.Pattern[str]] = (),
 ) -> list[Finding]:
     """Scan only added/modified lines in a unified git diff (no static baseline file)."""
     findings: list[Finding] = []
@@ -635,7 +734,7 @@ def scan_diff_text(
         if not numbered_lines:
             continue
         joined = "\n".join(content for _, content in numbered_lines)
-        for finding in scan_text(joined, rel, extra, safe_values):
+        for finding in scan_text(joined, rel, extra, safe_values, safe_patterns):
             actual_line = (
                 numbered_lines[finding.line - 1][0]
                 if 1 <= finding.line <= len(numbered_lines)
@@ -675,7 +774,7 @@ def main(
     if effective_config is None and parsed.repo_root is not None:
         effective_config = effective_root / "harness.toml"
     try:
-        exempt, extra, safe_values = load_settings(effective_config)
+        exempt, extra, safe_values, safe_patterns = load_settings(effective_config)
     except Exception as exc:
         if _CONFIG_MODULE is not None and isinstance(exc, _CONFIG_MODULE.ConfigError):
             print(f"HARNESS CONFIG INVALID: {exc}")
@@ -690,11 +789,17 @@ def main(
         if diff_text is None:
             print(f"SECRET SCAN FAILED: git diff failed for base `{base}`")
             return 1
-        findings = scan_diff_text(diff_text, exempt, extra, safe_values)
+        findings = scan_diff_text(diff_text, exempt, extra, safe_values, safe_patterns)
     else:
         files = expand_targets(parsed.paths, effective_root)
         findings = scan_files(
-            files, effective_root, exempt, extra, safe_values, explicit=bool(parsed.paths)
+            files,
+            effective_root,
+            exempt,
+            extra,
+            safe_values,
+            explicit=bool(parsed.paths),
+            safe_patterns=safe_patterns,
         )
     if not findings:
         print("SECRET SCAN PASSED")

@@ -14,6 +14,10 @@ enabled = []
 extra_patterns = []
 exempt_paths = []
 safe_values = []
+# Valores seguros por fullmatch: prefixo literal (4-64 chars) + uma classe positiva [...] com
+# quantificador, ex.: "databricks_[a-z0-9_]+". Vale no gate, no diff e na escrita em arquivo, so
+# para as regras de atribuicao generica, nunca para argumento de ferramenta ou subagente.
+safe_value_patterns = []
 
 [untrusted]
 include = []

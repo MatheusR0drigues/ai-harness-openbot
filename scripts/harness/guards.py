@@ -1233,7 +1233,12 @@ def _command_verb(tokens: Sequence[str]) -> tuple[str, tuple[str, ...]]:
     return Path(tokens[idx].replace("\\", "/")).name.lower(), tuple(tokens[idx + 1 :])
 
 
-_SecretSettings = tuple[tuple[str, ...], tuple[check_secrets.PatternRule, ...], tuple[str, ...]]
+_SecretSettings = tuple[
+    tuple[str, ...],
+    tuple[check_secrets.PatternRule, ...],
+    tuple[str, ...],
+    tuple[re.Pattern[str], ...],
+]
 
 
 def _safe_secret_settings(config_path: Path | None) -> _SecretSettings:
@@ -1241,7 +1246,7 @@ def _safe_secret_settings(config_path: Path | None) -> _SecretSettings:
     try:
         return check_secrets.load_settings(config_path)
     except config.ConfigError:
-        return (), (), ()
+        return (), (), (), ()
 
 
 def secret_in_write(event: Event, config_path: Path | None = None) -> str | None:
@@ -1254,7 +1259,7 @@ def secret_in_write(event: Event, config_path: Path | None = None) -> str | None
     """
     if event.kind not in ("write", "other", "subagent"):
         return None
-    exempt, extra, safe_values = _safe_secret_settings(config_path)
+    exempt, extra, safe_values, safe_patterns = _safe_secret_settings(config_path)
     target_rel = "write" if event.kind == "write" else event.tool or "tool-call"
     for path in event.paths if event.kind == "write" else ():
         name = Path(_normalize_input_path(path)).name
@@ -1279,7 +1284,10 @@ def secret_in_write(event: Event, config_path: Path | None = None) -> str | None
         )
     ):
         return None
-    findings = check_secrets.scan_text(event.content, target_rel, extra, safe_values)
+    # Project safe-value patterns release only file writes: a tool or subagent argument leaves the
+    # session, so a vault-key name there is never assumed harmless.
+    applied = safe_patterns if event.kind == "write" else ()
+    findings = check_secrets.scan_text(event.content, target_rel, extra, safe_values, applied)
     if not findings:
         return None
     summary = ", ".join(f"{f.rule}@L{f.line}" for f in findings[:4])
