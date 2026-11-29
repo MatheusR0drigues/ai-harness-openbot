@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping
 from pathlib import Path
 
 import check_code_risks
@@ -189,6 +191,86 @@ def test_load_settings_reads_the_code_risks_table(tmp_path: Path) -> None:
 
     assert settings.include == ("scripts/**", "tools/**")
     assert settings.exempt_paths == ()
+
+
+SQL_CELL = 'q = f"SELECT * FROM t WHERE id = {user_id}"\nok = 1\nx = 2\nrequests.get(url)\n'
+
+
+def notebook(*cells: Mapping[str, object]) -> str:
+    return json.dumps({"cells": list(cells)})
+
+
+def scan_notebook(root: Path, text: str) -> list[check_code_risks.Finding]:
+    path = write(root, "src/nb.ipynb", text)
+    return check_code_risks.scan_files([path], root, include=("src/**",))
+
+
+def test_notebook_code_cell_reports_rules_with_cell_and_line(tmp_path: Path) -> None:
+    as_list = {"cell_type": "code", "source": SQL_CELL.splitlines(keepends=True)}
+    as_text = {"cell_type": "code", "source": SQL_CELL}
+
+    found = scan_notebook(tmp_path, notebook(as_list, as_text))
+
+    assert [(f.cell, f.line, f.rule) for f in found] == [
+        (1, 1, "sql-concatenation"),
+        (1, 4, "missing-timeout"),
+        (2, 1, "sql-concatenation"),
+        (2, 4, "missing-timeout"),
+    ]
+    assert found[0].render() == "src/nb.ipynb:cell 1 line 1: [sql-concatenation]"
+
+
+def test_notebook_markdown_cells_are_not_scanned(tmp_path: Path) -> None:
+    found = scan_notebook(tmp_path, notebook({"cell_type": "markdown", "source": SQL_CELL}))
+
+    assert found == []
+
+
+def test_notebook_magic_lines_are_blanked_without_shifting_numbers(tmp_path: Path) -> None:
+    source = "%sql select * from t\n!pip install x\nvalue = eval(payload)\n"
+
+    found = scan_notebook(tmp_path, notebook({"cell_type": "code", "source": source}))
+
+    assert [(f.cell, f.line, f.rule) for f in found] == [(1, 3, "dynamic-evaluation")]
+
+
+def test_notebook_allow_marker_accepts_a_line(tmp_path: Path) -> None:
+    source = f"value = eval(payload)  # {check_code_risks.ALLOW_MARKER}\n"
+
+    found = scan_notebook(tmp_path, notebook({"cell_type": "code", "source": source}))
+
+    assert found == []
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("{not json", "unreadable notebook: src/nb.ipynb"),
+        ('{"nbformat": 4}', "notebook without a cells list: src/nb.ipynb"),
+    ],
+)
+def test_invalid_notebook_fails_the_scan(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str, message: str
+) -> None:
+    write(tmp_path, "src/nb.ipynb", text)
+    cfg = configure(tmp_path, '"src/**"')
+
+    code = check_code_risks.main([], root=tmp_path, config_path=cfg)
+
+    assert code == 1
+    assert f"CODE RISK SCAN FAILED: {message}" in capsys.readouterr().out
+
+
+def test_notebook_findings_are_rendered_by_main(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(tmp_path, "src/nb.ipynb", notebook({"cell_type": "code", "source": SQL_CELL}))
+    cfg = configure(tmp_path, '"src/**"')
+
+    code = check_code_risks.main([], root=tmp_path, config_path=cfg)
+
+    assert code == 1
+    assert "  src/nb.ipynb:cell 1 line 4: [missing-timeout]" in capsys.readouterr().out
 
 
 def test_harness_own_sources_are_clean() -> None:

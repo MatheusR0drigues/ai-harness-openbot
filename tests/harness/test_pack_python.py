@@ -313,6 +313,40 @@ def test_comments_reads_notebook_markdown_and_code_cells() -> None:
     ]
 
 
+DATABRICKS_HEADER = "# Databricks notebook source"
+DATABRICKS_SEPARATOR = "# COMMAND ----------"
+
+
+def databricks(*lines: str) -> str:
+    return "\n".join((DATABRICKS_HEADER, *lines)) + "\n"
+
+
+def test_comments_databricks_source_header_and_separators_pass() -> None:
+    text = databricks(
+        "x = 1", "", DATABRICKS_SEPARATOR, "", "# MAGIC %md", "# MAGIC -----", "y = 2"
+    )
+
+    assert comment_rules(text) == []
+
+
+def test_comments_databricks_magic_lines_are_checked_as_markdown() -> None:
+    text = databricks("# MAGIC ## Carga de 2024-03-01", "# MAGIC -----")
+
+    assert comment_rules(text) == [(2, "DATE")]
+
+
+def test_comments_separator_without_databricks_header_is_a_banner() -> None:
+    text = "x = 1\n" + DATABRICKS_SEPARATOR + "\ny = 2\n"
+
+    assert comment_rules(text) == [(2, "BANNER")]
+
+
+def test_comments_databricks_source_still_flags_other_comments() -> None:
+    text = databricks("# ======", "# 2024-03-01 reload", "# FIX: retry", "x = 1")
+
+    assert comment_rules(text) == [(2, "BANNER"), (3, "DATE"), (4, "LABEL")]
+
+
 def make_repo(root: Path) -> None:
     write(
         root / "harness.toml",

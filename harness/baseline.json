@@ -1,7 +1,7 @@
 {
   "files": {
     "harness/core.toml": "9e7581ea14e12ebf8e69ae72b8895a4be1c590d9584ea5c14d56adb3d96cbf96",
-    "scripts/harness/check_code_risks.py": "c5ee38185f55ea28691d1007d50b12f5bc429130ce772c96b64718b56db2766a",
+    "scripts/harness/check_code_risks.py": "2b333f341ed4422c5ae7f14dcadcae35ff4e73368226c51d30bb72ebda3e54d8",
     "scripts/harness/check_controls.py": "f8435998f4c663be85213b0c3c6a0ec6702f7858c796323f233e05defc27f420",
     "scripts/harness/check_secrets.py": "8f5f2191210c654c2b2c022eb174e2639f708f46ffff67ff92068d438971768b",
     "scripts/harness/check_structure.py": "797540250a302d4b132352bc084f04578036c806529d4a71e122eb8f38470499",

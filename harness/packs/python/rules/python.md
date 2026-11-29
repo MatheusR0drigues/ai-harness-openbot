@@ -77,6 +77,9 @@ regras; o restante é responsabilidade de quem escreve e de quem revisa.
   versões ou rótulos de patch (`FIX`, `NOVO`, `CORREÇÃO`). Histórico vai para o git, para o
   spec ou para um ADR em `docs/adr/`.
 - Cite funções, constantes ou títulos de seção, nunca posições que mudam com a próxima edição.
+- Em `.py` no formato fonte do Databricks (primeira linha `# Databricks notebook source`), o
+  analisador ignora o cabeçalho e os separadores `# COMMAND ----------` e trata `# MAGIC` como
+  markdown; os demais comentários seguem verificados.
 - Falso positivo comprovado do analisador: `comments: allow` na própria linha.
 
 ## Gates do pack

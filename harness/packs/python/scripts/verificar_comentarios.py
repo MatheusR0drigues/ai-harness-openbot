@@ -43,6 +43,9 @@ CONFIG_FILE = "harness.toml"
 COMMENTS_KEYS = frozenset({"include", "exempt_paths"})
 EXTENSIONS = (".py", ".ipynb")
 ALLOW_MARKER = "comments: allow"
+DATABRICKS_HEADER = "# Databricks notebook source"
+COMMAND_SEPARATOR = re.compile(r"^# COMMAND -+$")
+MAGIC_PREFIX = "# MAGIC"
 EXCLUDED_DIRS = frozenset(
     {
         ".git",
@@ -255,12 +258,32 @@ def notebook_units(text: str, path: str) -> list[Unit]:
     return units
 
 
+def _databricks_source_units(units: Sequence[Unit]) -> list[Unit]:
+    """Drops the format header and cell separators; `# MAGIC` lines become markdown units."""
+    result: list[Unit] = []
+    for unit in units:
+        if unit.kind != "comment":
+            result.append(unit)
+        elif unit.text == DATABRICKS_HEADER or COMMAND_SEPARATOR.match(unit.text):
+            continue
+        elif unit.text.startswith(MAGIC_PREFIX):
+            rest = unit.text[len(MAGIC_PREFIX) :].strip()
+            if rest:
+                result.append(Unit(unit.line, rest, "markdown", unit.cell))
+        else:
+            result.append(unit)
+    return result
+
+
 def units_for(text: str, path: str) -> list[Unit]:
     if not text:
         return []
     if path.endswith(".ipynb"):
         return notebook_units(text, path)
-    return python_units(text)
+    units = python_units(text)
+    if text.removeprefix("\ufeff").startswith(DATABRICKS_HEADER):
+        return _databricks_source_units(units)
+    return units
 
 
 def _legit_date(text: str, match: re.Match[str]) -> bool:

@@ -24,11 +24,13 @@ Exit code: 0 when clean or unconfigured, 1 when findings exist or the config is 
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePath
+from typing import cast
 
 import check_secrets
 import check_untrusted
@@ -38,6 +40,7 @@ from config import ConfigError, ScanSettings
 REPO_ROOT = config.REPO_ROOT
 ALLOW_MARKER = "code-risk: allow"
 PYTHON = (".py", ".pyi")
+NOTEBOOK = ".ipynb"
 WEB = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx")
 SECRET_WORDS = r"token|secret|password|passwd|key|nonce|salt|otp|session|csrf"
 # Real SQL grammar, not a bare keyword: `delete it and re-run ...` in a message is not a query.
@@ -59,9 +62,16 @@ class Finding:
     path: str
     line: int
     rule: str
+    cell: int | None = None
 
     def render(self) -> str:
-        return f"{self.path}:{self.line}: [{self.rule}]"
+        if self.cell is None:
+            return f"{self.path}:{self.line}: [{self.rule}]"
+        return f"{self.path}:cell {self.cell} line {self.line}: [{self.rule}]"
+
+
+class NotebookError(ValueError):
+    """A notebook that cannot be read as JSON with a `cells` list."""
 
 
 RULES: tuple[CodeRule, ...] = (
@@ -156,7 +166,35 @@ HINT = (
 
 def rules_for(path: str) -> tuple[CodeRule, ...]:
     suffix = PurePath(path).suffix.lower()
+    if suffix == NOTEBOOK:
+        suffix = ".py"
     return tuple(rule for rule in RULES if suffix in rule.extensions)
+
+
+def _notebook_code_cells(text: str, path: str) -> list[tuple[int, str]]:
+    """(1-based cell index, code) of each code cell; magic lines are blanked, not removed."""
+    try:
+        loaded: object = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise NotebookError(f"unreadable notebook: {path}") from exc
+    raw_cells = cast(dict[str, object], loaded).get("cells") if isinstance(loaded, dict) else None
+    if not isinstance(raw_cells, list):
+        raise NotebookError(f"notebook without a cells list: {path}")
+    cells: list[tuple[int, str]] = []
+    for index, raw in enumerate(cast(list[object], raw_cells), start=1):
+        cell = cast(dict[str, object], raw) if isinstance(raw, dict) else {}
+        if cell.get("cell_type") != "code":
+            continue
+        source = cell.get("source", "")
+        if isinstance(source, list):
+            source = "".join(str(part) for part in cast(list[object], source))
+        if not isinstance(source, str):
+            continue
+        code = "\n".join(
+            "" if line.lstrip().startswith(("%", "!")) else line for line in source.splitlines()
+        )
+        cells.append((index, code))
+    return cells
 
 
 def scan_text(text: str, path: str, rules: Sequence[CodeRule]) -> list[Finding]:
@@ -189,7 +227,12 @@ def scan_files(
             continue
         rules = rules_for(rel)
         text = check_secrets.read_text_file(path) if rules else None
-        if text is not None:
+        if text is None:
+            continue
+        if PurePath(rel).suffix.lower() == NOTEBOOK:
+            for index, code in _notebook_code_cells(text, rel):
+                findings.extend(replace(found, cell=index) for found in scan_text(code, rel, rules))
+        else:
             findings.extend(scan_text(text, rel, rules))
     return findings
 
@@ -218,7 +261,11 @@ def main(
         return 0
     files = check_secrets.expand_targets(args, root)
     include = () if args else settings.include
-    findings = scan_files(files, root, settings.exempt_paths, include)
+    try:
+        findings = scan_files(files, root, settings.exempt_paths, include)
+    except NotebookError as exc:
+        print(f"CODE RISK SCAN FAILED: {exc}")
+        return 1
     if not findings:
         print("CODE RISK SCAN PASSED")
         return 0
