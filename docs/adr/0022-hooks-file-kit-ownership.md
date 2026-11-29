@@ -1,7 +1,7 @@
 # ADR-0022: Propriedade das Entradas do kit no Arquivo de hooks
 
 - Date: 2026-11-18
-- Status: Accepted
+- Status: Accepted; parcialmente alterada pela ADR-0033 (comando do kit Claude e D17)
 
 ## Context
 
