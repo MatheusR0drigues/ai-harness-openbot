@@ -340,8 +340,22 @@ class _Segment:
     deferred: bool = False
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+_GIT_BASH_DRIVE_RE = re.compile(r"^/([A-Za-z])(/|$)")
+
+
 def _strip_win32_device_prefix(posix_path: str) -> str:
-    """Strip Win32 device/extended-length prefixes (`\\\\?\\`, `\\\\.\\`, `\\\\?\\UNC\\`)."""
+    """Strip Win32 device/extended-length prefixes (`\\\\?\\`, `\\\\.\\`, `\\\\?\\UNC\\`).
+
+    On Windows, also turn a Git Bash drive path (`/c/Users/x`) into `C:/Users/x`.
+    """
+    if _is_windows():
+        drive = _GIT_BASH_DRIVE_RE.match(posix_path)
+        if drive:
+            return f"{drive.group(1).upper()}:/{posix_path[drive.end() :]}"
     lowered = posix_path.lower()
     if lowered.startswith(("//?/unc/", "//./unc/")):
         return "//" + posix_path[8:]
@@ -364,14 +378,15 @@ def _norm_win_segment(segment: str) -> str:
 
 def _norm_win_segments(posix_path: str) -> str:
     """On Windows, strip trailing dots/spaces and NTFS `:stream` suffixes per segment."""
-    if not posix_path or os.name != "nt":
+    if not posix_path or not _is_windows():
         return posix_path
     has_drive_root = len(posix_path) >= 3 and posix_path[0].isalpha() and posix_path[1:3] == ":/"
+    if has_drive_root:
+        # `..` can never climb above the drive root (`C:\..` is `C:\`), so normalize the rest.
+        rest = "/".join(_norm_win_segment(p) for p in posix_path[2:].split("/"))
+        return posix_path[:2] + posixpath.normpath("/" + rest.lstrip("/"))
     parts = [_norm_win_segment(p) for p in posix_path.split("/")]
-    norm = posixpath.normpath("/".join(parts))
-    if has_drive_root and len(norm) == 2 and norm[0].isalpha() and norm[1] == ":":
-        return f"{norm}/"
-    return norm
+    return posixpath.normpath("/".join(parts))
 
 
 def _normalize_input_path(path: str) -> str:
@@ -2537,6 +2552,41 @@ def _check_git_workflow_push(rest: Sequence[str], target_dir: Path) -> str | Non
     return None
 
 
+_HISTORY_SUBCOMMANDS = frozenset({"merge", "pull", "rebase", "cherry-pick", "revert", "am"})
+_HISTORY_EXIT_FLAGS = frozenset({"--abort", "--quit"})
+
+
+def _check_history_target(sub: str, target_dir: Path) -> str | None:
+    """Apply the commit policy (linked worktree, non-protected branch) to a history command."""
+    info = _worktree_info(target_dir)
+    if info is None:
+        return None
+    _, is_linked, branch = info
+    if sub == "commit":
+        if not is_linked:
+            return (
+                "commits must happen in a dedicated git worktree (`git worktree add "
+                "../wt-<repo>-<slug> -b feat/<slug> main`), not the main checkout."
+            )
+        if branch in _PROTECTED_BRANCHES:
+            return (
+                f"commits on branch `{branch}` are blocked; switch to a feature branch "
+                "in a linked worktree."
+            )
+        return None
+    if not is_linked:
+        return (
+            f"`git {sub}` creates commits and must run in a dedicated git worktree (`git "
+            "worktree add ../wt-<repo>-<slug> -b feat/<slug> main`), not the main checkout."
+        )
+    if branch in _PROTECTED_BRANCHES:
+        return (
+            f"`git {sub}` on branch `{branch}` is blocked; switch to a feature branch in a "
+            "linked worktree."
+        )
+    return None
+
+
 def git_workflow(event: Event, root: Path = REPO_ROOT) -> str | None:
     """Guard 8: enforce linked git worktree isolation and protect main/master branches."""
     if event.kind == "write":
@@ -2564,28 +2614,21 @@ def git_workflow(event: Event, root: Path = REPO_ROOT) -> str | None:
             if verb not in ("git", "git.exe"):
                 continue
             sub, rest, git_cwd = _git_command(args, seg_cwd or _UNRESOLVED_CWD, root)
-            if sub in ("commit", "push") and git_cwd.startswith(_UNRESOLVED_CWD):
+            if sub in _HISTORY_SUBCOMMANDS and rest and set(rest) <= _HISTORY_EXIT_FLAGS:
+                continue
+            if (sub in ("commit", "push") or sub in _HISTORY_SUBCOMMANDS) and git_cwd.startswith(
+                _UNRESOLVED_CWD
+            ):
                 return (
                     f"cannot resolve the directory of `git {sub}` statically (an earlier `cd` "
                     "uses a variable, subshell, `~`, `-`, or runs inside a group, pipeline or "
                     "background job); run it from the worktree or with an absolute `git -C`."
                 )
             target_dir = Path(_normalize_input_path(git_cwd))
-            if sub == "commit":
-                info = _worktree_info(target_dir)
-                if info is None:
-                    continue
-                _, is_linked, branch = info
-                if not is_linked:
-                    return (
-                        "commits must happen in a dedicated git worktree (`git worktree add "
-                        "../wt-<repo>-<slug> -b feat/<slug> main`), not the main checkout."
-                    )
-                if branch in _PROTECTED_BRANCHES:
-                    return (
-                        f"commits on branch `{branch}` are blocked; switch to a feature branch "
-                        "in a linked worktree."
-                    )
+            if sub == "commit" or sub in _HISTORY_SUBCOMMANDS:
+                reason = _check_history_target(sub, target_dir)
+                if reason:
+                    return reason
             elif sub == "push":
                 reason = _check_git_workflow_push(rest, target_dir)
                 if reason:
