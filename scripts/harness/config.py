@@ -20,7 +20,7 @@ CORE_KEYS = frozenset({"controls", "gates"})
 DEFAULT_TIMEOUT = 600
 GROUPS = ("core", "harness", "stack")
 SUPPORTED_PACKS = frozenset(
-    {"python", "node", "web-ui", "research-guard", "data-engineering", "bi-pbip"}
+    {"python", "node", "web-ui", "research-guard", "data-engineering", "bi-pbip", "terraform"}
 )
 GLOBAL_AGENT_NAMES = frozenset(
     {

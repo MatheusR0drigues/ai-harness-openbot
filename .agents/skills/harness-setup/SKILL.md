@@ -44,6 +44,7 @@ Nem todo repositório precisa da mesma burocracia. Avalie **4 sinais objetivos**
 | `research-guard` | Pesquisa com fontes restritas | Regra de pesquisa (`research-policy.md`) que limita busca e leitura web às fontes aprovadas em `docs/links.txt` |
 | `data-engineering` | Pipelines PySpark / SQL / Delta | Regra de dados (invariante `entrada == limpos + quarentena`, lógica `NULL`) e gate AST `spark-antipatterns` |
 | `bi-pbip` | Projetos Power BI (`.pbip`/`.tmdl`) | Regra PBIP/DAX/Dataviz e gate `pbip-sanity` (indentação `.tmdl` por tab e detecção de PII em filtros JSON salvos) |
+| `terraform` | Infraestrutura como Código (`.tf`/`.hcl`) | Regra Terraform/OpenTofu, gate estático `terraform-sanity` e hook `PreToolUse` (`terraform_guard.py`) bloqueando comandos mutantes e leitura de `.tfstate`/`.tfvars` |
 
 ## Passos
 

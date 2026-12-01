@@ -1,7 +1,8 @@
 """Project the local OpenBot harness kit into a target repository (stdlib only).
 
   python scripts/harness/cli.py init [--target PATH]
-      [--packs python,node,web-ui,research-guard,data-engineering,bi-pbip] [--dry-run] [--force]
+      [--packs python,node,web-ui,research-guard,data-engineering,bi-pbip,terraform]
+      [--dry-run] [--force]
 
 Run it from the ai-harness source repository (or point `--target` at the project). It writes:
   kit-owned      scripts/harness/*.py, harness/core.toml, harness/baseline.json,
@@ -70,7 +71,7 @@ PROJECT_NAME_PLACEHOLDER = re.compile(r'(?m)^name = "projeto-sem-nome"$')
 PACKS_PLACEHOLDER = re.compile(r"(?m)^enabled = \[\]$")
 USAGE = (
     "usage: cli.py init [--target PATH] "
-    "[--packs python,node,web-ui,research-guard,data-engineering,bi-pbip] "
+    "[--packs python,node,web-ui,research-guard,data-engineering,bi-pbip,terraform] "
     "[--dry-run] [--force]"
 )
 WRITE_STATUSES = frozenset({"create", "overwrite", "merge"})

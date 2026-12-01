@@ -15,7 +15,7 @@ O `ai-harness` separa o que é **global para todas as conversas** do que é **es
 
 | Superfície | Origem no repo | Onde atua | O que entrega |
 | :--- | :--- | :--- | :--- |
-| **Plugin Global** | `plugin/` | `/data/OpenBot/Shared/ai-harness-openbot/` | Regras universais em PT-BR, 29 skills (`spec-driven`, `spec-fast-track`, `review`, `fix-bug`, `write-tests`, `verify-app`, `harness-setup`, `create-specialist` e 21 skills de domínio), 10 subagentes nativos e scripts auxiliares (`check_secrets.py`, `validate_spec.py`). **Não** injeta CI gate nem altera `mcp_config.json`. |
+| **Plugin Global** | `plugin/` | `/data/OpenBot/Shared/ai-harness-openbot/` | Regras universais em PT-BR, 32 skills (`spec-driven`, `spec-fast-track`, `review`, `fix-bug`, `write-tests`, `verify-app`, `harness-setup`, `create-specialist` e 24 skills de domínio), 10 subagentes nativos e scripts auxiliares (`check_secrets.py`, `validate_spec.py`). **Não** injeta CI gate nem altera `mcp_config.json`. |
 | **Kit Local** | `scripts/harness/` + `harness/` | Cada repositório alvo via `cli.py init` | Gate de CI em `.github/workflows/harness-verify.yml`, baseline obrigatório em `harness/core.toml`, motor DAG (`dag_runner.py`), `check_tamper.py` + `harness/baseline.json`, runner `verify.py` e packs opt-in por stack. |
 
 Essa separação evita que hooks de código rodem em workspaces sem `scripts/harness/` e elimina sincronização automática entre múltiplos repositórios por CI ou GitHub App (o fluxo legado `propagate.yml` foi substituído por projeção explícita via `cli.py init`).
@@ -31,7 +31,7 @@ Essa separação evita que hooks de código rodem em workspaces sem `scripts/har
 | `harness/core.toml` | Baseline obrigatório com os `required_gates` e `required_guards` mesclados antes do `harness.toml` de cada projeto ([ADR-0011](docs/adr/0011-split-core-and-project-config.md)). |
 | `harness/baseline.json` | Hashes SHA-256 (LF) dos arquivos protegidos do kit para detecção de adulteração ([ADR-0014](docs/adr/0014-tamper-detection-baseline.md)). |
 | `harness/templates/` | Templates limpos usados pelo `init.py` para inicializar novos projetos (`AGENTS.md`, `harness.toml`, `harness-verify.yml`, regras e `anti-patterns.md`). |
-| `harness/packs/` | Packs opt-in por stack: `python`, `node`, `web-ui`, `research-guard`, `data-engineering` e `bi-pbip`. |
+| `harness/packs/` | Packs opt-in por stack: `python`, `node`, `web-ui`, `research-guard`, `data-engineering`, `bi-pbip` e `terraform`. |
 | `workflows/spec_dag_runner.py` | Entrypoint `run_workflow` para execução DAG Nível 2 (`specs/<feature>/tasks.md`) com SQLite compartilhado. |
 | `docs/` | Decisões arquiteturais (`docs/adr/`), [guia de setup](docs/agent-setup.md), [princípios](docs/harness-principles.md) e [modelo de ameaças](docs/llm-threat-model.md). |
 | `tests/` | Suíte determinística (`tests/harness/`) e fixtures de payloads/specs (`tests/fixtures/`), sem rede real, relógio real ou `sleep`. |
@@ -42,7 +42,7 @@ Essa separação evita que hooks de código rodem em workspaces sem `scripts/har
 
 ### 1. Sincronizar o Repositório Compartilhado (`/data/OpenBot/Shared/ai-harness-openbot`)
 
-No ambiente **OpenBot**, sincronize esta árvore exportada em `/data/OpenBot/Shared/ai-harness-openbot` como referência compartilhada única de regras, 30 skills (incluindo `verify-app`), 9 subagentes (`.agents/agents/`, `plugin/agents/` e `claude/agents/` para runtime Claude Code), kit local (`scripts/harness/`) e orquestrador DAG (`workflows/spec_dag_runner.py`).
+No ambiente **OpenBot**, sincronize esta árvore exportada em `/data/OpenBot/Shared/ai-harness-openbot` como referência compartilhada única de regras, 32 skills (incluindo `verify-app`), 9 subagentes (`.agents/agents/`, `plugin/agents/` e `claude/agents/` para runtime Claude Code), kit local (`scripts/harness/`) e orquestrador DAG (`workflows/spec_dag_runner.py`).
 
 ### 2. Instalar o Kit Local em outro repositório (`cli.py init`)
 
@@ -106,6 +106,7 @@ uv sync
 | `research-guard` | `research-policy.md` | Política declarativa (`research-policy.md`) restringindo consulta a `docs/` e sites autorizados em `<alvo>/docs/links.txt` (modelo em `harness/templates/links.txt`), sem hook local. |
 | `data-engineering` | `data-engineering.md` | `spark-antipatterns` (AST PySpark/Delta). |
 | `bi-pbip` | `bi-pbip.md` | `pbip-sanity` (indentação TMDL e proteção contra PII em filtros JSON). |
+| `terraform` | `terraform.md` | `terraform-sanity` (análise estática `.tf`) e guardrails declarativos contra comandos mutantes e leitura de `.tfstate`/`.tfvars`, sem hook local. |
 
 ---
 

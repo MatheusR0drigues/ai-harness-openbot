@@ -119,6 +119,8 @@ SKILLS = (
     "pr-via-rest-api",
     "ata-para-cartoes",
     "git-worktree-flow",
+    "terraform-iac",
+    "entra-fabric-oidc",
 )
 SUBAGENTS = (
     "researcher",
@@ -1162,3 +1164,69 @@ def test_context_templates_mistakes_row_offers_both_options() -> None:
 
     assert len(rows) == 1, rows
     assert missing_terms(rows[0], REGISTRY_TERMS["6.11"]) == []
+
+
+def test_terraform_iac_skill_covers_required_safeguards() -> None:
+    """Requisitos 1.1 e 1.2: state remoto, zero segredos no state, cross-repo e refatoração."""
+    skill_path = PLUGIN / "skills" / "terraform-iac" / "SKILL.md"
+    assert skill_path.is_file(), "missing plugin/skills/terraform-iac/SKILL.md"
+    text = skill_path.read_text(encoding="utf-8")
+    meta = front_matter(text)
+    assert "name: terraform-iac" in meta
+    assert 'description: "' in meta
+
+    required_terms = (
+        ".terraform.lock.hcl",
+        ".tfstate",
+        "OIDC",
+        "WIF",
+        "IAM Auth",
+        "ephemeral",
+        "_wo",
+        "1.11",
+        "terraform_remote_state",
+        "postcondition",
+        "Parameter Manager",
+        "moved",
+        "import",
+        "removed",
+        "destroy = false",
+        "prevent_destroy",
+        "Plan",
+        "Apply",
+        "terraform show -json",
+    )
+    assert missing_terms(text, required_terms) == []
+
+
+def test_entra_fabric_oidc_skill_covers_federated_providers() -> None:
+    """Requisitos 2.1 e 2.2: azuread sem segredos, fabric Contributor e github OIDC."""
+    skill_path = PLUGIN / "skills" / "entra-fabric-oidc" / "SKILL.md"
+    assert skill_path.is_file(), "missing plugin/skills/entra-fabric-oidc/SKILL.md"
+    text = skill_path.read_text(encoding="utf-8")
+    meta = front_matter(text)
+    assert "name: entra-fabric-oidc" in meta
+    assert 'description: "' in meta
+
+    required_terms = (
+        "hashicorp/azuread",
+        "AzureADMyOrg",
+        "azuread_application_federated_identity_credential",
+        "https://token.actions.githubusercontent.com",
+        "api://AzureADTokenExchange",
+        "environment",
+        "security_enabled = true",
+        "microsoft/fabric",
+        "fabric_workspace_role_assignment",
+        "Contributor",
+        "Service principals can call Fabric public APIs",
+        "integrations/github",
+        "github_repository_environment",
+        "deployment_branch_policy",
+        "main",
+        "github_actions_environment_variable",
+        "github_repository_ruleset",
+        "GITHUB_TOKEN",
+        "github_issue_label",
+    )
+    assert missing_terms(text, required_terms) == []

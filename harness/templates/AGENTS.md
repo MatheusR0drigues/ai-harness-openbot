@@ -9,7 +9,7 @@ Ainda não preenchido. Antes de iniciar trabalho de feature, acione a skill `har
 
 ## Stack
 
-Ainda não definida. Execute `harness-setup` para configurar `harness.toml` e ativar os packs aplicáveis (`python`, `node`, `web-ui`, `research-guard`, `data-engineering`, `bi-pbip`). O runtime de hooks e gates usa apenas biblioteca padrão Python (`>= 3.11`).
+Ainda não definida. Execute `harness-setup` para configurar `harness.toml` e ativar os packs aplicáveis (`python`, `node`, `web-ui`, `research-guard`, `data-engineering`, `bi-pbip`, `terraform`). O runtime de hooks e gates usa apenas biblioteca padrão Python (`>= 3.11`).
 
 ## Comandos
 

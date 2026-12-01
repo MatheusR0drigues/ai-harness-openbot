@@ -12,7 +12,7 @@ import config
 import pytest
 from config import Pack
 
-PACKS = ("python", "node", "web-ui", "research-guard", "data-engineering", "bi-pbip")
+PACKS = ("python", "node", "web-ui", "research-guard", "data-engineering", "bi-pbip", "terraform")
 PACKS_DIR = config.REPO_ROOT / "harness" / "packs"
 MAX_RULE_BYTES = 24_000
 TRIGGERS = frozenset({"always_on", "glob", "model_decision", "manual"})
@@ -33,6 +33,7 @@ EXPECTED_GATES = {
     "research-guard": (),
     "data-engineering": ("spark-antipatterns",),
     "bi-pbip": ("pbip-sanity",),
+    "terraform": ("terraform-sanity",),
 }
 FAST_GATES = {
     "py-format",
@@ -43,6 +44,7 @@ FAST_GATES = {
     "node-types",
     "spark-antipatterns",
     "pbip-sanity",
+    "terraform-sanity",
 }
 PT_PT_WORDS = re.compile(
     r"\b(?:ficheiros?|ecrãs?|utilizador(?:es|as?)?|telemóve(?:l|is)|registos?|equipas?"
@@ -141,7 +143,7 @@ def test_pack_rules_folder_matches_declared_rules(name: str) -> None:
     assert shipped == set(pack.rules)
 
 
-@pytest.mark.parametrize("name", ["python", "node", "data-engineering", "bi-pbip"])
+@pytest.mark.parametrize("name", ["python", "node", "data-engineering", "bi-pbip", "terraform"])
 def test_python_gate_scripts_exist(name: str) -> None:
     for gate in load(name).gates:
         if gate.command[0] == "python":
@@ -255,8 +257,8 @@ def test_enabled_packs_merge_their_gates_after_core(tmp_path: Path) -> None:
     target = tmp_path / "harness.toml"
     target.write_text(
         '[project]\nname = "demo"\n\n[packs]\nenabled = ["python", "node", "web-ui", '
-        '"research-guard", "data-engineering", "bi-pbip"]\n\n[[gates]]\nname = "custom"\n'
-        'command = ["make", "check"]\nhint = "Corrija."\ngroup = "stack"\n',
+        '"research-guard", "data-engineering", "bi-pbip", "terraform"]\n\n[[gates]]\n'
+        'name = "custom"\ncommand = ["make", "check"]\nhint = "Corrija."\ngroup = "stack"\n',
         encoding="utf-8",
     )
 
@@ -270,6 +272,7 @@ def test_enabled_packs_merge_their_gates_after_core(tmp_path: Path) -> None:
         *EXPECTED_GATES["node"],
         *EXPECTED_GATES["data-engineering"],
         *EXPECTED_GATES["bi-pbip"],
+        *EXPECTED_GATES["terraform"],
         "custom",
     ]
 

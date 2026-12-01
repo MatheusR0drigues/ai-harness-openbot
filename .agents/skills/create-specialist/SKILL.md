@@ -25,7 +25,7 @@ Escolha onde salvar o arquivo `<dominio>-architect.md` antes de gerá-lo:
 Se houver ambiguidade sobre escopo, MCP ou stack, entreviste o humano antes de gerar o arquivo para fechar os 4 eixos:
 
 1. **Eixo 1 — Base de Engenharia (`ai-harness` + Packs Locais):**
-   - Liste as skills do plugin (`../<skill>/SKILL.md`) e as regras de pack local (`data-engineering`, `bi-pbip`, `python`, `node`, `web-ui`, `research-guard`) que regem o domínio.
+   - Liste as skills do plugin (`../<skill>/SKILL.md`) e as regras de pack local (`data-engineering`, `bi-pbip`, `terraform`, `python`, `node`, `web-ui`, `research-guard`) que regem o domínio.
 2. **Eixo 2 — Grounding Híbrido (MCP + Plugins de Parceiro):**
    - Defina os plugins oficiais do Marketplace aplicáveis (quando ativos na sessão) e os servidores MCP do domínio.
    - Estruture o protocolo em **Modo Híbrido**: consulta direta ao MCP quando acessível no subagente, ou lista objetiva do que o coordenador deve consultar no MCP antes de enviar ao `implementer`.

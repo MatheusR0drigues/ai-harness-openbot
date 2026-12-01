@@ -7,7 +7,7 @@
 name = "projeto-sem-nome"
 
 [packs]
-# Valores opt-in suportados: "python", "node", "web-ui", "research-guard", "data-engineering", "bi-pbip"
+# Valores opt-in suportados: "python", "node", "web-ui", "research-guard", "data-engineering", "bi-pbip", "terraform"
 enabled = []
 
 [secrets]

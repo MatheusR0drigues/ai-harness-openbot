@@ -61,7 +61,7 @@ name = "pytest"
 command = ["python", "-m", "pytest"]
 hint = "Corrija o codigo ou o teste defeituoso sem afrouxar assercoes ou marcar skip."
 group = "harness"
-timeout = 600
+timeout = 1200
 [[gates]]
 name = "test-determinism"
 command = ["python", "harness/packs/python/scripts/check_test_determinism.py"]

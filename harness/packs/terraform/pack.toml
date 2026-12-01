@@ -1,0 +1,24 @@
+# Pack terraform: guardrails, gate estatico terraform-sanity e hook PreToolUse terraform_guard.
+#
+# Habilite com `cli.py init --packs terraform`: o init registra o hook PreToolUse abaixo em
+# .agents/hooks.json. O comando nao usa aspas duplas e roda com cwd = .agents/ (ADR-0004).
+
+[pack]
+name = "terraform"
+description = "Guardrails Terraform/OpenTofu: state remoto, zero segredos no tfstate, gate estatico terraform-sanity e hook PreToolUse terraform_guard."
+rules = ["rules/terraform.md"]
+
+[[gates]]
+name = "terraform-sanity"
+command = ["python", "harness/packs/terraform/scripts/check_terraform_sanity.py"]
+hint = "Corrija geracao de segredos em .tf, uso de terraform_remote_state, exposicao 0.0.0.0/0/publica ou roles/storage.objectAdmin em nivel de projeto. Use `# tf-sanity: ignore <motivo>` apenas para excecao justificada."
+group = "stack"
+fast = true
+timeout = 120
+requires_glob = "**/*.tf"
+
+[[hooks]]
+event = "PreToolUse"
+command = "python ../harness/packs/terraform/scripts/terraform_guard.py"
+timeout = 30
+matcher = ""
