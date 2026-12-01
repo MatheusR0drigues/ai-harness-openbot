@@ -10,11 +10,12 @@ Allowed calls exit 0 with empty stdout. Any unreadable or unparseable payload fa
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 import shlex
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Literal, cast
 
@@ -71,6 +72,9 @@ OUTPUT_SECRET_FLAGS = frozenset({"-json", "--json", "-raw", "--raw"})
 OUTPUT_SECRET_PREFIXES = ("-json=", "--json=", "-raw=", "--raw=")
 SHOW_JSON_FLAGS = frozenset({"-json", "--json"})
 SHOW_JSON_PREFIXES = ("-json=", "--json=")
+PLAN_OUT_FLAGS = frozenset({"-out", "--out"})
+PLAN_OUT_PREFIXES = ("-out=", "--out=")
+DELETE_CMDS = frozenset({"rm", "del", "erase", "remove-item"})
 
 RUNNER_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "pwsh", "powershell", "cmd"})
 RUNNER_INLINE_FLAGS = frozenset({"-c", "-command", "/c"})
@@ -84,13 +88,91 @@ WRAPPER_VALUE_FLAGS: dict[str, frozenset[str]] = {
     "exec": frozenset({"-a"}),
 }
 SHELL_KEYWORDS = frozenset({"if", "elif", "then", "else", "do", "while", "until", "!"})
-FILE_WRITE_CMDS = frozenset({"tee", "out-file", "set-content", "add-content"})
+FILE_WRITE_CMDS = frozenset(
+    {
+        "tee",
+        "tee-object",
+        "out-file",
+        "set-content",
+        "add-content",
+        "sc",
+        "ac",
+        "export-clixml",
+        "dd",
+    }
+)
+SHOW_JSON_FORBIDDEN_DOWNSTREAM_CMDS = frozenset(
+    {
+        "cat",
+        "more",
+        "less",
+        "head",
+        "tail",
+        "tac",
+        "nl",
+        "base64",
+        "base32",
+        "xxd",
+        "od",
+        "hexdump",
+        "strings",
+        "curl",
+        "wget",
+        "nc",
+        "ncat",
+        "socat",
+        "jq",
+        "yq",
+        "python",
+        "python3",
+        "py",
+        "perl",
+        "ruby",
+        "node",
+        "awk",
+        "gawk",
+        "sed",
+        "tr",
+        "cut",
+        "sort",
+        "uniq",
+        "wc",
+        "xargs",
+        "cp",
+        "mv",
+        "type",
+        "get-content",
+        "gc",
+        "write-output",
+        "echo",
+        "grep",
+        "egrep",
+        "fgrep",
+        "rg",
+        "ag",
+        "findstr",
+        "select-string",
+        "sls",
+        "out-string",
+    }
+)
+SHOW_JSON_ALLOWED_SCRIPT_SUFFIXES = (".sh", ".ps1", ".py")
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*")
 TIMEOUT_DURATION_RE = re.compile(r"^\d+(?:\.\d+)?[smhdSMHD]?$")
 
 STATEMENT_SEPS = frozenset({";", "&&", "||", "&", "\n"})
-REDIR_OPS = frozenset({">", ">>", ">|"})
+REDIR_OPS = frozenset({">", ">>", ">|", "&>", "&>>", "<>"})
 SAFE_REDIR_TARGETS = frozenset({"/dev/null", "nul", "&1", "&2"})
+GLOB_CHARS = frozenset({"*", "?", "["})
+STRICT_SENSITIVE_GLOB_SAMPLES = (
+    "terraform.tfstate",
+    "terraform.tfstate.backup",
+    "prod.tfvars",
+    "prod.tfvars.json",
+    "plan.json",
+)
+TFPLAN_GLOB_SAMPLES = ("tfplan", "plan.tfplan")
+TF_GLOB_HINTS = ("tf", "plan", "state", "var")
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,23 +232,104 @@ def _strip_quotes(token: str) -> str:
     return token
 
 
-def _cmd_name(token: str) -> str:
-    cleaned = _strip_quotes(token).replace("\\", "/").strip()
-    return cleaned.rsplit("/", 1)[-1].lower().removesuffix(".exe")
+def _cmd_name_variants(token: str) -> tuple[str, ...]:
+    names: list[str] = []
+    for candidate in _shell_path_variants(token):
+        name = candidate.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+        if name and name not in names:
+            names.append(name)
+    return tuple(names)
+
+
+def _cmd_matches(token: str, names: frozenset[str]) -> bool:
+    return any(variant in names for variant in _cmd_name_variants(token))
+
+
+def _is_explicit_script_token(token: str) -> bool:
+    for candidate in _shell_path_variants(token):
+        normalized = candidate.replace("\\", "/").strip()
+        if not normalized:
+            continue
+        low = normalized.lower()
+        if low.endswith(SHOW_JSON_ALLOWED_SCRIPT_SUFFIXES):
+            return True
+        if normalized.startswith(("./", "../")):
+            return True
+    return False
+
+
+def _strip_embedded_quotes(token: str) -> str:
+    return token.replace("'", "").replace('"', "")
+
+
+def _shell_path_variants(raw_path: str) -> list[str]:
+    cleaned = _strip_embedded_quotes(raw_path).strip()
+    if not cleaned:
+        return []
+    variants = [cleaned]
+    if "\\" in cleaned:
+        # Also evaluate POSIX backslash escapes (e.g. `tf\plan` -> `tfplan`).
+        posix_unescaped = re.sub(r"\\(.)", r"\1", cleaned)
+        if posix_unescaped != cleaned:
+            variants.append(posix_unescaped)
+    return variants
+
+
+def _basename_matches_glob(name: str, samples: Sequence[str]) -> bool:
+    if not any(ch in name for ch in GLOB_CHARS):
+        return False
+    if not any(hint in name for hint in TF_GLOB_HINTS):
+        return False
+    return any(fnmatch.fnmatchcase(sample, name) for sample in samples)
+
+
+def _is_strictly_sensitive_tf_path(raw_path: str) -> bool:
+    for candidate in _shell_path_variants(raw_path):
+        normalized = candidate.replace("\\", "/").strip()
+        if not normalized:
+            continue
+        name = normalized.rsplit("/", 1)[-1].lower()
+        if name.endswith(".tfvars.example"):
+            continue
+        if name == "plan.json":
+            return True
+        if name.endswith((".tfstate", ".tfvars", ".tfvars.json")):
+            return True
+        if ".tfstate." in name:
+            return True
+        if _basename_matches_glob(name, STRICT_SENSITIVE_GLOB_SAMPLES):
+            return True
+    return False
+
+
+def _is_literal_tfplan_path(raw_path: str) -> bool:
+    cleaned = _strip_embedded_quotes(raw_path).strip()
+    if not cleaned or any(ch in cleaned for ch in GLOB_CHARS):
+        return False
+    normalized = cleaned.replace("\\", "/")
+    name = normalized.rsplit("/", 1)[-1].lower()
+    return name == "tfplan" or name.endswith(".tfplan")
+
+
+def _is_tfplan_path(raw_path: str) -> bool:
+    for candidate in _shell_path_variants(raw_path):
+        normalized = candidate.replace("\\", "/").strip()
+        if not normalized:
+            continue
+        name = normalized.rsplit("/", 1)[-1].lower()
+        if name == "tfplan" or name.endswith(".tfplan"):
+            return True
+        if _basename_matches_glob(name, TFPLAN_GLOB_SAMPLES):
+            return True
+    return False
 
 
 def _is_sensitive_tf_path(raw_path: str) -> bool:
-    normalized = raw_path.replace("\\", "/").strip()
-    if not normalized:
-        return False
-    name = normalized.rsplit("/", 1)[-1].lower()
-    if name.endswith(".tfvars.example"):
-        return False
-    if name == "plan.json":
-        return True
-    if name.endswith((".tfstate", ".tfvars", ".tfvars.json", ".tfplan")):
-        return True
-    return ".tfstate." in name
+    return _is_strictly_sensitive_tf_path(raw_path) or _is_tfplan_path(raw_path)
+
+
+def _is_shell_operator(token: str) -> bool:
+    return token in STATEMENT_SEPS or token == "|" or token in REDIR_OPS or token in ("<", "<<")
 
 
 def _tokenize_shell(command: str) -> list[str] | None:
@@ -174,9 +337,27 @@ def _tokenize_shell(command: str) -> list[str] | None:
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     try:
-        return list(lexer)
+        raw_tokens = list(lexer)
     except ValueError:
         return None
+    # shlex(posix=False) splits adjacent quoted pieces (e.g. `'tf'plan`); rejoin them.
+    merged: list[str] = []
+    pos = 0
+    for tok in raw_tokens:
+        found = command.find(tok, pos)
+        adjacent = found == pos and found > 0
+        if (
+            adjacent
+            and merged
+            and not _is_shell_operator(merged[-1])
+            and not _is_shell_operator(tok)
+        ):
+            merged[-1] += tok
+        else:
+            merged.append(tok)
+        if found != -1:
+            pos = found + len(tok)
+    return merged
 
 
 def _split_pipelines(tokens: Sequence[str]) -> list[list[list[str]]]:
@@ -216,17 +397,18 @@ def _skip_wrappers(stage: Sequence[str]) -> list[str]:
         if low in SHELL_KEYWORDS or ENV_ASSIGN_RE.match(unquoted):
             idx += 1
             continue
-        cmd = _cmd_name(tok)
-        if cmd in WRAPPER_CMDS:
+        cmd_variants = _cmd_name_variants(tok)
+        matched_wrapper = next((v for v in cmd_variants if v in WRAPPER_CMDS), None)
+        if matched_wrapper is not None:
             idx += 1
-            value_flags = WRAPPER_VALUE_FLAGS.get(cmd, frozenset())
+            value_flags = WRAPPER_VALUE_FLAGS.get(matched_wrapper, frozenset())
             while idx < n and _strip_quotes(stage[idx]).startswith("-"):
                 flag = _strip_quotes(stage[idx]).lower()
                 idx += 1
                 if flag in value_flags and idx < n:
                     idx += 1
             if (
-                cmd == "timeout"
+                matched_wrapper == "timeout"
                 and idx < n
                 and TIMEOUT_DURATION_RE.match(_strip_quotes(stage[idx]))
             ):
@@ -248,11 +430,6 @@ def _stage_has_file_redirection(stage: Sequence[str]) -> bool:
             continue
         return True
     return False
-
-
-def _stage_is_tee(stage: Sequence[str]) -> bool:
-    stripped = _skip_wrappers(stage)
-    return bool(stripped) and _cmd_name(stripped[0]) in FILE_WRITE_CMDS
 
 
 def _is_runner_inline_flag(token: str) -> bool:
@@ -383,17 +560,94 @@ def _extract_subshells(command: str) -> list[str]:
     return subshells
 
 
-def _token_has_sensitive_tf_path(token: str) -> bool:
+def _token_matches_path(token: str, predicate: Callable[[str], bool]) -> bool:
     unquoted = _strip_quotes(token).strip()
     if not unquoted:
         return False
-    if _is_sensitive_tf_path(unquoted):
+    if predicate(unquoted):
         return True
     if "=" in unquoted:
         _, rhs = unquoted.split("=", 1)
-        if _is_sensitive_tf_path(_strip_quotes(rhs)):
+        if predicate(_strip_quotes(rhs)):
             return True
     return False
+
+
+def _token_has_strictly_sensitive_tf_path(token: str) -> bool:
+    return _token_matches_path(token, _is_strictly_sensitive_tf_path)
+
+
+def _token_has_tfplan_path(token: str) -> bool:
+    return _token_matches_path(token, _is_tfplan_path)
+
+
+def _token_has_sensitive_tf_path(token: str) -> bool:
+    return _token_matches_path(token, _is_sensitive_tf_path)
+
+
+def _stage_is_disallowed_show_json_downstream(stage: Sequence[str]) -> bool:
+    if _stage_has_file_redirection(stage):
+        return True
+    if any(_strip_quotes(tok).startswith(("(", "{")) for tok in stage):
+        return True
+    stripped = _skip_wrappers(stage)
+    if not stripped:
+        return True
+    cmd_tok = stripped[0]
+    if cmd_tok.startswith(("(", "{")):
+        return True
+    if (
+        _cmd_matches(cmd_tok, FILE_WRITE_CMDS)
+        or _cmd_matches(cmd_tok, RUNNER_SHELLS)
+        or _cmd_matches(cmd_tok, SHOW_JSON_FORBIDDEN_DOWNSTREAM_CMDS)
+    ):
+        return True
+    return not _is_explicit_script_token(cmd_tok)
+
+
+def _stage_allows_tfplan_tokens(stage: Sequence[str]) -> bool:
+    if _stage_has_file_redirection(stage):
+        return False
+    stripped = _skip_wrappers(stage)
+    if not stripped:
+        return False
+    wrapper_prefix = stage[: len(stage) - len(stripped)]
+    if any(_token_has_tfplan_path(tok) for tok in wrapper_prefix):
+        return False
+    cmd_tok = stripped[0]
+    if _cmd_matches(cmd_tok, DELETE_CMDS):
+        return True
+    if not _cmd_matches(cmd_tok, frozenset({"terraform", "tofu"})):
+        return False
+
+    sub, rest = _tf_subcommand_and_args(stripped[1:])
+    if sub not in ("plan", "show"):
+        return False
+
+    prefix_len = len(stripped) - len(rest)
+    if any(_token_has_tfplan_path(tok) for tok in stripped[:prefix_len]):
+        return False
+
+    if sub == "plan":
+        for idx, tok in enumerate(rest):
+            if not _token_has_tfplan_path(tok):
+                continue
+            low = _strip_quotes(tok).lower()
+            if low.startswith(PLAN_OUT_PREFIXES):
+                continue
+            prev = _strip_quotes(rest[idx - 1]).lower() if idx > 0 else ""
+            if prev in PLAN_OUT_FLAGS:
+                continue
+            return False
+        return True
+
+    # sub == "show": allow positional plan tokens; show -json rules run in _check_tf_stage.
+    for tok in rest:
+        if not _token_has_tfplan_path(tok):
+            continue
+        if _strip_quotes(tok).startswith("-"):
+            return False
+    return True
 
 
 def _tf_subcommand_and_args(tokens: Sequence[str]) -> tuple[str, list[str]]:
@@ -417,8 +671,8 @@ def _check_tf_stage(
     stripped = _skip_wrappers(stage)
     if not stripped:
         return None
-    exe = _cmd_name(stripped[0])
-    if exe in RUNNER_SHELLS:
+    cmd_tok = stripped[0]
+    if _cmd_matches(cmd_tok, RUNNER_SHELLS):
         for idx, tok in enumerate(stripped[1:-1], start=1):
             if _is_runner_inline_flag(tok):
                 nested = _strip_quotes(stripped[idx + 1])
@@ -426,7 +680,8 @@ def _check_tf_stage(
                 if decision is not None:
                     return decision
         return None
-    if exe not in ("terraform", "tofu"):
+    exe = next((v for v in _cmd_name_variants(cmd_tok) if v in ("terraform", "tofu")), None)
+    if exe is None:
         return None
 
     sub, rest = _tf_subcommand_and_args(stripped[1:])
@@ -443,20 +698,47 @@ def _check_tf_stage(
                     "deny",
                     f"BLOCKED: `{exe} output` with -json/-raw may expose sensitive values.",
                 )
+    if sub == "plan":
+        for idx, tok in enumerate(rest):
+            unquoted = _strip_quotes(tok)
+            low = unquoted.lower()
+            if low.startswith(PLAN_OUT_PREFIXES):
+                target = _strip_quotes(unquoted.split("=", 1)[1])
+                if not _is_literal_tfplan_path(target):
+                    return Decision(
+                        "deny",
+                        f"BLOCKED: `{exe} plan -out` target must use a `*.tfplan` "
+                        "or `tfplan` filename.",
+                    )
+            elif low in PLAN_OUT_FLAGS:
+                target = _strip_quotes(rest[idx + 1]) if idx + 1 < len(rest) else ""
+                if not _is_literal_tfplan_path(target):
+                    return Decision(
+                        "deny",
+                        f"BLOCKED: `{exe} plan -out` target must use a `*.tfplan` "
+                        "or `tfplan` filename.",
+                    )
     if sub == "show":
         has_json = any(
             _strip_quotes(tok).lower() in SHOW_JSON_FLAGS
             or _strip_quotes(tok).lower().startswith(SHOW_JSON_PREFIXES)
             for tok in rest
         )
-        if has_json and (
-            _stage_has_file_redirection(stage)
-            or any(_stage_is_tee(s) or _stage_has_file_redirection(s) for s in downstream)
-        ):
-            return Decision(
-                "deny",
-                f"BLOCKED: `{exe} show -json` redirected to a file may persist sensitive values.",
-            )
+        if has_json:
+            if not downstream:
+                return Decision(
+                    "deny",
+                    f"BLOCKED: `{exe} show -json` without a sanitizing pipe "
+                    "may expose sensitive values.",
+                )
+            if _stage_has_file_redirection(stage) or any(
+                _stage_is_disallowed_show_json_downstream(s) for s in downstream
+            ):
+                return Decision(
+                    "deny",
+                    f"BLOCKED: `{exe} show -json` must pipe only to a sanitizing script "
+                    "without file persistence or raw passthrough.",
+                )
     return None
 
 
@@ -479,16 +761,24 @@ def _check_command(command: str, depth: int = 0) -> Decision | None:
         return None
     for pipeline in _split_pipelines(tokens):
         for idx, stage in enumerate(pipeline):
-            decision = _check_tf_stage(stage, pipeline[idx + 1 :], depth)
+            downstream = pipeline[idx + 1 :]
+            decision = _check_tf_stage(stage, downstream, depth)
             if decision is not None:
                 return decision
-    for tok in tokens:
-        if _token_has_sensitive_tf_path(tok):
-            return Decision(
-                "deny",
-                "BLOCKED: reading or writing Terraform state, tfvars, or plan files "
-                "is prohibited for agents.",
-            )
+            if any(_token_has_strictly_sensitive_tf_path(tok) for tok in stage):
+                return Decision(
+                    "deny",
+                    "BLOCKED: reading or writing Terraform state, tfvars, or plan.json files "
+                    "is prohibited for agents.",
+                )
+            if any(
+                _token_has_tfplan_path(tok) for tok in stage
+            ) and not _stage_allows_tfplan_tokens(stage):
+                return Decision(
+                    "deny",
+                    "BLOCKED: Terraform plan files may only be created with `plan -out`, "
+                    "inspected via `show`, or removed.",
+                )
     return None
 
 

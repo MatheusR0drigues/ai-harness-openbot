@@ -16,7 +16,8 @@ Regras locais aplicáveis a arquivos `.tf`, `.tfvars`, `.tfvars.json` e `.hcl`. 
 ## 2. Estado Remoto, Lock e Arquivos Sensíveis (`LLM02`)
 
 - Use backend remoto com locking e mantenha `.terraform.lock.hcl` versionado.
-- **Proibido ler, escrever ou versionar** `*.tfstate`, `*.tfstate.*`, `*.tfvars`, `*.tfvars.json`, `*.tfplan` ou `plan.json`. Versione apenas exemplos sanitizados em `*.tfvars.example`.
+- **Proibido ler, escrever ou versionar** `*.tfstate`, `*.tfstate.*`, `*.tfvars`, `*.tfvars.json` ou `plan.json`. Versione apenas exemplos sanitizados em `*.tfvars.example`.
+- **Arquivos de plano binário (`*.tfplan` / `tfplan`):** nunca devem ser lidos diretamente pelo agente nem versionados; são permitidos apenas de forma temporária no fluxo `terraform plan -out=<plano>` → `terraform show -json <plano> | <filtro-sanitizador>` (ou `terraform show <plano>` sem `-json`) → `rm <plano>`.
 
 ## 3. Zero Segredos em HCL e no `.tfstate`
 
@@ -32,4 +33,4 @@ Regras locais aplicáveis a arquivos `.tf`, `.tfvars`, `.tfvars.json` e `.hcl`. 
 
 ## 5. Operação do Agente (`terraform_guard.py`)
 
-- O hook `PreToolUse` (`harness/packs/terraform/scripts/terraform_guard.py`) permite apenas comandos somente leitura (`fmt`, `validate`, `plan`, `version`, `providers`, `init -backend=false`) e bloqueia comandos mutantes ou extratores (`apply`, `destroy`, `import`, `state`, `taint`, `untaint`, `force-unlock`, `output -json`, `output -raw`, `show -json > arquivo`) além do acesso direto a arquivos de state/variáveis sensíveis.
+- O hook `PreToolUse` (`harness/packs/terraform/scripts/terraform_guard.py`) permite apenas comandos somente leitura (`fmt`, `validate`, `plan`, `plan -out=<plano>`, `show <plano>`, `show -json <plano> | <filtro>`, `rm <plano>`, `version`, `providers`, `init -backend=false`) e bloqueia comandos mutantes ou extratores (`apply`, `destroy`, `import`, `state`, `taint`, `untaint`, `force-unlock`, `output -json`, `output -raw`, `show -json` sem pipe ou redirecionado para arquivo) além do acesso direto a arquivos de state, variáveis ou planos.
