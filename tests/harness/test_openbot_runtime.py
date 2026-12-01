@@ -181,7 +181,7 @@ def test_claude_agents_exist_with_claude_code_tools() -> None:
     claude_agents_dir = REPO_ROOT / "claude" / "agents"
     assert claude_agents_dir.is_dir()
     agent_files = sorted(claude_agents_dir.glob("*.md"))
-    assert len(agent_files) == 9
+    assert len(agent_files) == 10
     forbidden_tools = (
         "read_file",
         "run_command",

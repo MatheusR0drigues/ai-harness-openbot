@@ -89,7 +89,7 @@ O `AGENTS.md` e as regras em `.agents/rules/` de cada repositório complementam 
 | Convenções e Troféu de Testes | regra `testing.md` | ao editar testes |
 | Fluxos de entrega, Git e auditoria | `git-worktree-flow`, `spec-fast-track`, `spec-driven`, `review`, `fix-bug`, `write-tests`, `harness-setup`, `create-specialist` | skill |
 | Produtividade, dados, BI/dataviz, segurança e web | skills especializadas do plugin (descobertas por descrição) | skill |
-| Subagentes nativos | `researcher`, `planner`, `implementer`, `code-reviewer`, `security-auditor`, `databricks-architect`, `claude-architect`, `github-architect`, `powerbi-architect` | subagente |
+| Subagentes nativos | `researcher`, `planner`, `implementer`, `code-reviewer`, `security-auditor`, `databricks-architect`, `claude-architect`, `github-architect`, `powerbi-architect`, `azure-architect` | subagente |
 
 ## Runtime OpenBot (Hookless & CI-First)
 

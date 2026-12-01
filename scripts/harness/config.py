@@ -33,6 +33,7 @@ GLOBAL_AGENT_NAMES = frozenset(
         "claude-architect",
         "github-architect",
         "powerbi-architect",
+        "azure-architect",
     }
 )
 

@@ -130,6 +130,7 @@ SUBAGENTS = (
     "claude-architect",
     "github-architect",
     "powerbi-architect",
+    "azure-architect",
 )
 SPEC_RESOURCES = ("requirements", "design", "tasks", "progress", "bugfix")
 HARNESS_SETUP = PLUGIN / "skills" / "harness-setup"
@@ -715,6 +716,19 @@ def test_specialist_exemplar_and_creator_skill_cover_hybrid_grounding() -> None:
         "send_message",
     ):
         assert term in powerbi_agent, f"powerbi-architect.md missing `{term}`"
+
+    azure_agent = (PLUGIN / "agents" / "azure-architect.md").read_text(encoding="utf-8")
+    for term in (
+        "learn.microsoft.com",
+        "registry.terraform.io",
+        "Azure Verified Modules",
+        "Well-Architected Framework",
+        "MCP",
+        "Managed Identit",
+        "VEREDITO: PASS",
+        "send_message",
+    ):
+        assert term in azure_agent, f"azure-architect.md missing `{term}`"
 
     skill_dir = PLUGIN / "skills" / "create-specialist"
     skill_text = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
