@@ -7,6 +7,13 @@ description: "Diagnostica o porte do repositório (Perfis 1, 2 e 3), instala o h
 
 O código do harness permanece genérico; o projeto é especializado editando dados (`AGENTS.md`, `harness.toml`, `.agents/rules/` e, quando aplicável, `docs/context/`). Entreviste o humano quando houver ambiguidade; nunca adivinhe propósito, stack ou fronteiras de domínio.
 
+## Modelo Único Standalone (Core Bundle + Packs)
+
+O `cli.py init` opera em modo único **100% standalone**, projetando o kit localmente no repositório alvo **sem exigir plugin global pré-instalado** em `/data/OpenBot/Shared/ai-harness-openbot/`:
+
+- **Core Bundle (`kit-owned` em todo repositório):** `4` regras universais (`.agents/rules/{security,ai-security,behavior,testing}.md`), `5` subagentes core (`.agents/agents/{researcher,planner,implementer,code-reviewer,security-auditor}.md`) e `10` skills de workflow (`.agents/skills/{spec-fast-track,spec-driven,review,fix-bug,write-tests,verify-app,harness-setup,git-worktree-flow,repo-map,pr-impact-analysis}/`).
+- **Packs declarativos:** além de regras, gates e hooks, cada pack selecionado em `--packs` projeta suas `skills` e `agents` declarados em `pack.toml` (com deduplicação automática de skills compartilhadas).
+
 ## Arquitetura de Memória em 3 Camadas (`Core`, `Scoped/Recall`, `Archival`)
 
 Baseado em evidências de engenharia de contexto (estudo da ETH Zurich sobre arquivos de agente inflados, degradação por *Context Rot* de ~2% por 100k tokens, *Lost-in-the-Middle*, *Prefix Caching* e memória virtual em camadas), distribua o conhecimento do repositório segundo a frequência e o custo de carregamento:
@@ -40,11 +47,13 @@ Nem todo repositório precisa da mesma burocracia. Avalie **4 sinais objetivos**
 | :--- | :--- | :--- |
 | `python` | Código Python | `ruff`, `pyright` em modo strict, `pytest`, auditoria de dependências, determinismo de testes, verificação de comentários e regras contra `eval`, `exec`, `pickle` e `verify=False` |
 | `node` | Código JavaScript ou TypeScript | Lint, checagem de tipos, testes e auditoria de dependências |
-| `web-ui` | Interfaces web | Regra de UI com tokens DTCG, contraste WCAG 2.2 AA (`4.5:1` / `3:1`), paleta acessível e Core Web Vitals |
-| `research-guard` | Pesquisa com fontes restritas | Regra de pesquisa (`research-policy.md`) que limita busca e leitura web às fontes aprovadas em `docs/links.txt` |
-| `data-engineering` | Pipelines PySpark / SQL / Delta | Regra de dados (invariante `entrada == limpos + quarentena`, lógica `NULL`) e gate AST `spark-antipatterns` |
-| `bi-pbip` | Projetos Power BI (`.pbip`/`.tmdl`) | Regra PBIP/DAX/Dataviz e gate `pbip-sanity` (indentação `.tmdl` por tab e detecção de PII em filtros JSON salvos) |
-| `terraform` | Infraestrutura como Código (`.tf`/`.hcl`) | Regra Terraform/OpenTofu, gate estático `terraform-sanity` e hook `PreToolUse` (`terraform_guard.py`) bloqueando comandos mutantes e leitura de `.tfstate`/`.tfvars` |
+| `web-ui` | Interfaces web | Regra de UI com tokens DTCG, contraste WCAG 2.2 AA (`4.5:1` / `3:1`), paleta acessível, Core Web Vitals e 6 skills (`dtcg-design-tokens`, `dataviz-accessibility-darkmode`, `modular-monolith-bff`, `auth-bff-oauth`, `resilience-patterns`, `streamlit-production`) |
+| `research-guard` | Pesquisa com fontes restritas | Regra de pesquisa (`research-policy.md`) que limita busca e leitura web às fontes aprovadas em `docs/links.txt`, mais a skill `vault-graph-rag` |
+| `data-engineering` | Pipelines PySpark / SQL / Delta | Regra de dados (invariante `entrada == limpos + quarentena`, lógica `NULL`), gate AST `spark-antipatterns`, agente `databricks-architect` e 6 skills (`medallion-lakeflow`, `spark-delta-optimization`, `data-contracts-odcs`, `schema-drift-gatekeeper`, `etl-queue-wip`, `pipeline-ci-cd`) |
+| `bi-pbip` | Projetos Power BI (`.pbip`/`.tmdl`) | Regra PBIP/DAX/Dataviz, gate `pbip-sanity` (indentação `.tmdl` por tab e detecção de PII em filtros JSON salvos), agente `powerbi-architect` e 2 skills (`powerbi-pbip-tmdl`, `dataviz-accessibility-darkmode`) |
+| `terraform` | Infraestrutura como Código (`.tf`/`.hcl`) | Regra Terraform/OpenTofu, gate estático `terraform-sanity`, hook `PreToolUse` (`terraform_guard.py`), agente `azure-architect` e 2 skills (`terraform-iac`, `entra-fabric-oidc`) |
+| `ai-engineering` | Agentes LLM, MCP e RAG | Governança MCP, arquitetura RAG segura e criação de especialistas via agente `claude-architect` e 3 skills (`mcp-governance`, `secure-rag-design`, `create-specialist`) |
+| `github` | Automação e CI/CD GitHub | Fluxos GitHub com OIDC e Actions fixadas por SHA via agente `github-architect` e skill `pipeline-ci-cd` |
 
 ## Passos
 
@@ -55,8 +64,8 @@ Nem todo repositório precisa da mesma burocracia. Avalie **4 sinais objetivos**
    python /data/OpenBot/Shared/ai-harness-openbot/scripts/harness/cli.py init --target <repo> --packs <lista> --dry-run
    ```
 
-   `<lista>` é separada por vírgulas (por exemplo `python,data-engineering`). Mostre ao humano o plano de arquivos que serão gravados. Quando o Sinal de harness próprio está presente, execute o roteiro de [adocao.md](resources/adocao.md) antes do `init` sem `--dry-run`, nas fases Inventário, Decisões, Aplicação e Verificação.
-3. **Instalar o kit local.** Com aprovação, execute o mesmo comando sem `--dry-run`. Use `--force` apenas com autorização explícita do humano para atualizar arquivos `kit-owned`.
+   `<lista>` é separada por vírgulas entre os `9` packs disponíveis (por exemplo `python,data-engineering`); omita `--packs` se nenhum pack de stack se aplicar (o Core Bundle standalone é projetado mesmo sem packs). Mostre ao humano o plano de arquivos que serão gravados. Quando o Sinal de harness próprio está presente, execute o roteiro de [adocao.md](resources/adocao.md) antes do `init` sem `--dry-run`, nas fases Inventário, Decisões, Aplicação e Verificação.
+3. **Instalar o kit local standalone.** Com aprovação, execute o mesmo comando sem `--dry-run` para projetar runtime, Core Bundle (`4` regras, `5` subagentes core, `10` skills de workflow) e os itens dos packs habilitados. Use `--force` apenas com autorização explícita do humano para atualizar arquivos `kit-owned`.
 4. **Preencher a Camada Quente (`Core Memory`) proporcional ao Perfil.**
    - Substitua todo "A definir" em `.agents/rules/product.md`, `.agents/rules/tech.md` e `.agents/rules/structure.md` respeitando o teto enxuto (`<= 80` linhas cada).
    - No **Perfil 1**, mantenha `product.md` em 1 parágrafo e não adicione detalhes redundantes.
@@ -78,7 +87,7 @@ Nem todo repositório precisa da mesma burocracia. Avalie **4 sinais objetivos**
 ## Contrato de Saída
 
 - Perfil selecionado (**Perfil 1**, **Perfil 2** ou **Perfil 3**) com justificativa objetiva pelos 4 critérios.
-- Lista de arquivos gravados pelo `init` e packs ativos em `harness.toml`.
+- Lista de arquivos gravados pelo `init` (Core Bundle de `4` regras, `5` agentes e `10` skills + packs ativos em `harness.toml`).
 - Camada Quente (`AGENTS.md`, `product.md`, `tech.md`, `structure.md`) sem "A definir" e dentro do orçamento de linhas/bytes.
 - Camada Morna (`trigger: glob`) e Camada Fria (`docs/context/` + `contracts/`/`schemas/`) criadas ou migradas quando **Perfil 3**, devidamente indexadas no `AGENTS.md`.
 - ADR registrada em `docs/adr/` e saída real de `doctor.py`, `check_structure.py` e `verify.py` com código `0`.

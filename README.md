@@ -1,6 +1,6 @@
 # ai-harness
 
-Fonte canônica do harness pessoal de engenharia de software para **OpenBot** (IDE e CLI/2.0).
+Fonte canônica do harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0).
 
 Este repositório consolida regras universais em PT-BR, skills de workflow, subagentes nativos, hooks de ciclo de vida, guardas de segurança e gates determinísticos em uma arquitetura híbrida composta por **Plugin Global** + **Kit Local por Repositório** ([ADR-0012](docs/adr/0012-antigravity-hybrid-consolidation.md)).
 

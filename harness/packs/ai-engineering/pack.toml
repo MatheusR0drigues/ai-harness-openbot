@@ -1,0 +1,5 @@
+[pack]
+name = "ai-engineering"
+description = "Governanca de servidores MCP, arquitetura RAG segura e criacao de especialistas para engenharia de IA."
+agents = ["claude-architect"]
+skills = ["mcp-governance", "secure-rag-design", "create-specialist"]

@@ -20,15 +20,29 @@ CORE_KEYS = frozenset({"controls", "gates"})
 DEFAULT_TIMEOUT = 600
 GROUPS = ("core", "harness", "stack")
 SUPPORTED_PACKS = frozenset(
-    {"python", "node", "web-ui", "research-guard", "data-engineering", "bi-pbip", "terraform"}
+    {
+        "python",
+        "node",
+        "web-ui",
+        "research-guard",
+        "data-engineering",
+        "bi-pbip",
+        "terraform",
+        "ai-engineering",
+        "github",
+    }
 )
-GLOBAL_AGENT_NAMES = frozenset(
+CORE_AGENT_NAMES = frozenset(
     {
         "researcher",
         "planner",
         "implementer",
         "code-reviewer",
         "security-auditor",
+    }
+)
+GLOBAL_AGENT_NAMES = CORE_AGENT_NAMES | frozenset(
+    {
         "databricks-architect",
         "claude-architect",
         "github-architect",
@@ -65,7 +79,8 @@ GATE_REQUIRED = ("name", "command", "hint", "group")
 PACKS_RELATIVE = Path("harness") / "packs"
 PACK_FILE = "pack.toml"
 PACK_TOP_KEYS = frozenset({"pack", "gates", "hooks"})
-PACK_META_KEYS = frozenset({"name", "description", "rules"})
+PACK_META_KEYS = frozenset({"name", "description", "rules", "skills", "agents"})
+PACK_ITEM_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 PACK_HOOK_KEYS = frozenset({"event", "command", "timeout", "matcher"})
 PACK_HOOK_EVENTS = (
     "PreToolUse",
@@ -151,6 +166,8 @@ class Pack:
     description: str
     root: Path
     rules: tuple[str, ...] = ()
+    skills: tuple[str, ...] = ()
+    agents: tuple[str, ...] = ()
     gates: tuple[Gate, ...] = ()
     hooks: tuple[PackHook, ...] = ()
 
@@ -496,6 +513,34 @@ def _parse_pack_hook(raw: object, where: str) -> PackHook:
     return PackHook(event=event, command=command, timeout=timeout, matcher=matcher)
 
 
+def _parse_pack_items(
+    meta: dict[str, object],
+    field: str,
+    where: str,
+    root: Path,
+    *,
+    has_plugin: bool,
+) -> tuple[str, ...]:
+    raw_items = _str_list(meta.get(field, []), f"{where} [pack].{field}", allow_empty=True)
+    items = tuple(dict.fromkeys(raw_items))
+    kind = field[:-1]
+    for item in items:
+        if PACK_ITEM_RE.fullmatch(item) is None:
+            raise ConfigError(
+                f"{where}: invalid {kind} identifier `{item}` (expected lowercase kebab-case)"
+            )
+        if has_plugin:
+            target = (
+                root / "plugin" / "skills" / item / "SKILL.md"
+                if field == "skills"
+                else root / "plugin" / "agents" / f"{item}.md"
+            )
+            if not target.is_file():
+                rel = target.relative_to(root).as_posix()
+                raise ConfigError(f"{where}: {kind} `{item}` does not exist at {rel}")
+    return items
+
+
 def load_pack(root: Path, name: str) -> Pack:
     """Read harness/packs/<name>/pack.toml under `root`; every pack gate must be `stack`."""
     if name not in SUPPORTED_PACKS:
@@ -528,6 +573,9 @@ def load_pack(root: Path, name: str) -> Pack:
             raise ConfigError(f"{where}: rule `{rule}` escapes the pack folder") from exc
         if not rule_path.is_file():
             raise ConfigError(f"{where}: rule `{rule}` does not exist")
+    has_plugin = (root / "plugin" / "plugin.json").is_file()
+    skills = _parse_pack_items(meta, "skills", where, root, has_plugin=has_plugin)
+    agents = _parse_pack_items(meta, "agents", where, root, has_plugin=has_plugin)
     gates_cfg = parse({"gates": data.get("gates", [])})
     for gate in gates_cfg.gates:
         if gate.group != "stack":
@@ -544,6 +592,8 @@ def load_pack(root: Path, name: str) -> Pack:
         description=description,
         root=pack_dir,
         rules=rules,
+        skills=skills,
+        agents=agents,
         gates=gates_cfg.gates,
         hooks=hooks,
     )

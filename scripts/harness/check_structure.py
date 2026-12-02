@@ -24,6 +24,7 @@ import json
 import os
 import re
 import sys
+import tomllib
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
@@ -56,6 +57,17 @@ PATH_REF = re.compile(
     r"`((?:\.agents|scripts|tests|docs|harness|workflows|plugin|specs|contracts|schemas)/[^`\s<>*{}]*)`"
 )
 MD_LINK_REF = re.compile(r"\]\(([^)\s]+)\)")
+STANDALONE_OPTIONAL_PREFIXES = (
+    "specs/",
+    "tests/harness/",
+    "contracts/",
+    "schemas/",
+    "docs/context/",
+    "docs/links.txt",
+    "plugin/",
+    "workflows/",
+)
+PROJECT_RULE_FILES = frozenset(f"{name}.md" for name in config.INIT_TEMPLATE_NAMES)
 
 HOOKS_FILE = dialect.HOOKS_REL
 CLI = "scripts/harness/cli.py"
@@ -332,20 +344,45 @@ def guidance_files(root: Path) -> Iterator[Path]:
     yield from sorted((root / "docs" / "context").glob("*.md"))
 
 
+def _is_standalone_kit_guidance(path: Path, root: Path) -> bool:
+    rel_path = rel(path, root)
+    if rel_path.startswith(".agents/skills/"):
+        return True
+    if rel_path.startswith(".agents/rules/"):
+        return path.name not in PROJECT_RULE_FILES
+    return False
+
+
 def check_references(root: Path) -> list[str]:
     errors: list[str] = []
+    is_standalone = not (root / PLUGIN / "plugin.json").is_file()
     for path in guidance_files(root):
         text = read(path)
+        rel_path = rel(path, root)
+        relax_kit = is_standalone and _is_standalone_kit_guidance(path, root)
         refs = {ref.split("::")[0].rstrip(".,:;") for ref in PATH_REF.findall(text)}
-        missing_backticks = {r for r in refs if not (root / r).exists()}
+        missing_backticks = {
+            r
+            for r in refs
+            if not (root / r).exists()
+            and not (relax_kit and r.startswith(STANDALONE_OPTIONAL_PREFIXES))
+        }
         missing_links = {
             r
             for r in _local_markdown_refs(text)
-            if not (path.parent / r).exists() and not (root / r).exists()
+            if not (path.parent / r).exists()
+            and not (root / r).exists()
+            and not (
+                relax_kit
+                and (
+                    r.startswith(STANDALONE_OPTIONAL_PREFIXES)
+                    or (rel_path.startswith(".agents/skills/") and r.startswith("../"))
+                )
+            )
         }
         missing = sorted(missing_backticks | missing_links)
         if missing:
-            errors.append(f"{rel(path, root)}: references missing paths: {', '.join(missing)}")
+            errors.append(f"{rel_path}: references missing paths: {', '.join(missing)}")
     return errors
 
 
@@ -811,6 +848,47 @@ def check_leaks(root: Path) -> list[str]:
     return errors
 
 
+def _enabled_pack_names(root: Path) -> tuple[str, ...]:
+    target = root / "harness.toml"
+    try:
+        data = tomllib.loads(target.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return ()
+    packs = data.get("packs")
+    enabled = cast(dict[str, object], packs).get("enabled") if isinstance(packs, dict) else None
+    if not isinstance(enabled, list):
+        return ()
+    return tuple(
+        item
+        for item in cast(list[object], enabled)
+        if isinstance(item, str) and config.PACK_ITEM_RE.fullmatch(item) is not None
+    )
+
+
+def _kit_agents(root: Path) -> frozenset[str]:
+    reserved_lower = {name.lower() for name in RESERVED_AGENT_NAMES}
+    allowed = set(config.CORE_AGENT_NAMES)
+    for pack_name in _enabled_pack_names(root):
+        manifest = root / config.PACKS_RELATIVE / pack_name / config.PACK_FILE
+        try:
+            data = tomllib.loads(manifest.read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            continue
+        pack_table = data.get("pack")
+        if not isinstance(pack_table, dict):
+            continue
+        agents = cast(dict[str, object], pack_table).get("agents")
+        if isinstance(agents, list):
+            for item in cast(list[object], agents):
+                if (
+                    isinstance(item, str)
+                    and config.PACK_ITEM_RE.fullmatch(item) is not None
+                    and item.lower() not in reserved_lower
+                ):
+                    allowed.add(item)
+    return frozenset(allowed)
+
+
 def local_agent_collisions(root: Path) -> list[str]:
     agents_dir = root / ".agents" / "agents"
     if not agents_dir.is_dir():
@@ -819,17 +897,26 @@ def local_agent_collisions(root: Path) -> list[str]:
     global_map = {name.lower(): name for name in config.GLOBAL_AGENT_NAMES}
     reserved_map = {name.lower(): name for name in RESERVED_AGENT_NAMES}
     overrides = {name.lower() for name in config.agent_overrides(root)}
+    kit_agents = _kit_agents(root)
 
     for path in sorted(agents_dir.glob("*.md")):
         where = rel(path, root)
         text = read(path)
         meta = parse_front_matter(text)
+        fm_name = (
+            next((v for k, v in meta.items() if k.lower() == "name"), "").strip() if meta else ""
+        )
+        plugin_mirror = root / PLUGIN / "agents" / path.name
+        if (
+            path.stem in kit_agents
+            and fm_name == path.stem
+            and not (plugin_mirror.is_file() and path.read_bytes() != plugin_mirror.read_bytes())
+        ):
+            continue
 
         candidates: list[str] = [path.stem]
-        if meta:
-            fm_name = next((v for k, v in meta.items() if k.lower() == "name"), "").strip()
-            if fm_name and fm_name != path.stem:
-                candidates.append(fm_name)
+        if fm_name and fm_name != path.stem:
+            candidates.append(fm_name)
 
         reported_for_file: set[str] = set()
         for cand in candidates:

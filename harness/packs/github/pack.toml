@@ -1,0 +1,5 @@
+[pack]
+name = "github"
+description = "Automacao de repositorios GitHub, workflows CI/CD seguros com OIDC e governanca de pipelines."
+agents = ["github-architect"]
+skills = ["pipeline-ci-cd"]

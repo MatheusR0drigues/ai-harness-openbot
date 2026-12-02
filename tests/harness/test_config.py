@@ -443,6 +443,195 @@ def test_load_supports_external_harness_root_fallback(tmp_path: Path) -> None:
     assert [g.name for g in cfg.gates] == ["secrets", "lint"]
 
 
+def _write_plugin_item(root: Path, kind: str, identifier: str) -> None:
+    if kind == "skill":
+        target = root / "plugin" / "skills" / identifier / "SKILL.md"
+    else:
+        target = root / "plugin" / "agents" / f"{identifier}.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(f"# {identifier}\n", encoding="utf-8")
+
+
+def test_load_pack_reads_skills_and_agents_with_and_without_plugin(tmp_path: Path) -> None:
+    with_plugin = tmp_path / "with-plugin"
+    plugin_manifest = with_plugin / "plugin" / "plugin.json"
+    plugin_manifest.parent.mkdir(parents=True, exist_ok=True)
+    plugin_manifest.write_text("{}", encoding="utf-8")
+    _write_plugin_item(with_plugin, "skill", "alpha-skill")
+    _write_plugin_item(with_plugin, "skill", "beta-skill")
+    _write_plugin_item(with_plugin, "agent", "custom-architect")
+    write_pack(
+        with_plugin,
+        "python",
+        'skills = ["alpha-skill", "beta-skill", "alpha-skill"]\n'
+        'agents = ["custom-architect", "custom-architect"]\n',
+    )
+
+    pack_with = config.load_pack(with_plugin, "python")
+
+    assert pack_with.skills == ("alpha-skill", "beta-skill")
+    assert pack_with.agents == ("custom-architect",)
+
+    without_plugin = tmp_path / "without-plugin"
+    write_pack(
+        without_plugin,
+        "node",
+        'skills = ["alpha-skill", "beta-skill"]\nagents = ["custom-architect"]\n',
+    )
+    write_pack(without_plugin, "python")
+
+    pack_without = config.load_pack(without_plugin, "node")
+    pack_defaults = config.load_pack(without_plugin, "python")
+
+    assert pack_without.skills == ("alpha-skill", "beta-skill")
+    assert pack_without.agents == ("custom-architect",)
+    assert pack_defaults.skills == ()
+    assert pack_defaults.agents == ()
+
+
+@pytest.mark.parametrize(
+    ("field", "identifier"),
+    [("skills", "missing-skill"), ("agents", "missing-agent")],
+    ids=["missing-skill", "missing-agent"],
+)
+def test_load_pack_rejects_missing_skill_or_agent(
+    tmp_path: Path, field: str, identifier: str
+) -> None:
+    plugin_manifest = tmp_path / "plugin" / "plugin.json"
+    plugin_manifest.parent.mkdir(parents=True, exist_ok=True)
+    plugin_manifest.write_text("{}", encoding="utf-8")
+    write_pack(tmp_path, "python", f'{field} = ["{identifier}"]\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        config.load_pack(tmp_path, "python")
+
+    message = str(excinfo.value)
+    assert "python" in message
+    assert identifier in message
+
+
+@pytest.mark.parametrize("field", ["skills", "agents"])
+@pytest.mark.parametrize(
+    "identifier",
+    ["../evil", "nested/name", "UpperCase", "-leading", "trailing-", "double--dash", ""],
+)
+def test_load_pack_rejects_invalid_skill_or_agent_identifier(
+    tmp_path: Path, field: str, identifier: str
+) -> None:
+    write_pack(tmp_path, "python", f'{field} = ["{identifier}"]\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        config.load_pack(tmp_path, "python")
+
+    message = str(excinfo.value)
+    assert "unknown key" not in message
+    assert "python" in message
+
+
+@pytest.mark.parametrize(
+    ("field", "raw_value"),
+    [
+        ("skills", '"not-a-list"'),
+        ("skills", "[123]"),
+        ("agents", '"not-a-list"'),
+        ("agents", "[123]"),
+    ],
+)
+def test_load_pack_requires_list_of_strings_for_skills_and_agents(
+    tmp_path: Path, field: str, raw_value: str
+) -> None:
+    write_pack(tmp_path, "python", f"{field} = {raw_value}\n")
+
+    with pytest.raises(ConfigError) as excinfo:
+        config.load_pack(tmp_path, "python")
+
+    message = str(excinfo.value)
+    assert "unknown key" not in message
+    assert f"[pack].{field}" in message
+
+
+@pytest.mark.parametrize(
+    ("pack_name", "expected_agents", "expected_skills"),
+    [
+        (
+            "bi-pbip",
+            ("powerbi-architect",),
+            ("powerbi-pbip-tmdl", "dataviz-accessibility-darkmode"),
+        ),
+        (
+            "data-engineering",
+            ("databricks-architect",),
+            (
+                "medallion-lakeflow",
+                "spark-delta-optimization",
+                "data-contracts-odcs",
+                "schema-drift-gatekeeper",
+                "etl-queue-wip",
+                "pipeline-ci-cd",
+            ),
+        ),
+        (
+            "web-ui",
+            (),
+            (
+                "dtcg-design-tokens",
+                "dataviz-accessibility-darkmode",
+                "modular-monolith-bff",
+                "auth-bff-oauth",
+                "resilience-patterns",
+                "streamlit-production",
+            ),
+        ),
+        ("research-guard", (), ("vault-graph-rag",)),
+        ("python", (), ()),
+        ("node", (), ()),
+        ("terraform", ("azure-architect",), ("terraform-iac", "entra-fabric-oidc")),
+    ],
+)
+def test_existing_packs_declare_expected_skills_and_agents(
+    pack_name: str,
+    expected_agents: tuple[str, ...],
+    expected_skills: tuple[str, ...],
+) -> None:
+    pack = config.load_pack(config.REPO_ROOT, pack_name)
+
+    assert pack.agents == expected_agents
+    assert pack.skills == expected_skills
+
+
+def test_new_packs_ai_engineering_and_github() -> None:
+    expected_packs = frozenset(
+        {
+            "python",
+            "node",
+            "web-ui",
+            "research-guard",
+            "data-engineering",
+            "bi-pbip",
+            "terraform",
+            "ai-engineering",
+            "github",
+        }
+    )
+    expected_core_agents = frozenset(
+        {"researcher", "planner", "implementer", "code-reviewer", "security-auditor"}
+    )
+
+    supported_packs = config.SUPPORTED_PACKS
+    core_agent_names = config.CORE_AGENT_NAMES
+
+    assert supported_packs == expected_packs
+    assert core_agent_names == expected_core_agents
+
+    ai_pack = config.load_pack(config.REPO_ROOT, "ai-engineering")
+    github_pack = config.load_pack(config.REPO_ROOT, "github")
+
+    assert ai_pack.agents == ("claude-architect",)
+    assert ai_pack.skills == ("mcp-governance", "secure-rag-design", "create-specialist")
+    assert github_pack.agents == ("github-architect",)
+    assert github_pack.skills == ("pipeline-ci-cd",)
+
+
 def test_safe_value_patterns_are_compiled(tmp_path: Path) -> None:
     text = '[secrets]\nsafe_value_patterns = ["databricks_[a-z0-9_]+"]\n'
 

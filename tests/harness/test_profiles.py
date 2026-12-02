@@ -12,7 +12,17 @@ import config
 import pytest
 from config import Pack
 
-PACKS = ("python", "node", "web-ui", "research-guard", "data-engineering", "bi-pbip", "terraform")
+PACKS = (
+    "python",
+    "node",
+    "web-ui",
+    "research-guard",
+    "data-engineering",
+    "bi-pbip",
+    "terraform",
+    "ai-engineering",
+    "github",
+)
 PACKS_DIR = config.REPO_ROOT / "harness" / "packs"
 MAX_RULE_BYTES = 24_000
 TRIGGERS = frozenset({"always_on", "glob", "model_decision", "manual"})
@@ -34,6 +44,8 @@ EXPECTED_GATES = {
     "data-engineering": ("spark-antipatterns",),
     "bi-pbip": ("pbip-sanity",),
     "terraform": ("terraform-sanity",),
+    "ai-engineering": (),
+    "github": (),
 }
 FAST_GATES = {
     "py-format",
@@ -126,7 +138,9 @@ def test_pack_loads_with_stack_gates_only(name: str) -> None:
 
     assert pack.name == name
     assert pack.description.strip()
-    assert pack.rules, "every pack ships at least one rule"
+    assert pack.rules or (pack.agents and pack.skills), (
+        "every pack ships rules or declarative agents and skills"
+    )
     assert tuple(gate.name for gate in pack.gates) == EXPECTED_GATES[name]
     assert all(gate.group == "stack" for gate in pack.gates)
     assert {gate.name for gate in pack.gates if gate.fast} == FAST_GATES & {
@@ -254,11 +268,12 @@ def test_enabled_packs_merge_their_gates_after_core(tmp_path: Path) -> None:
         'hint = "Remova o segredo."\ngroup = "core"\nfast = true\n',
         encoding="utf-8",
     )
+    enabled = ", ".join(f'"{name}"' for name in PACKS)
     target = tmp_path / "harness.toml"
     target.write_text(
-        '[project]\nname = "demo"\n\n[packs]\nenabled = ["python", "node", "web-ui", '
-        '"research-guard", "data-engineering", "bi-pbip", "terraform"]\n\n[[gates]]\n'
-        'name = "custom"\ncommand = ["make", "check"]\nhint = "Corrija."\ngroup = "stack"\n',
+        f'[project]\nname = "demo"\n\n[packs]\nenabled = [{enabled}]\n\n'
+        '[[gates]]\nname = "custom"\n'
+        'command = ["make", "check"]\nhint = "Corrija."\ngroup = "stack"\n',
         encoding="utf-8",
     )
 
@@ -273,6 +288,8 @@ def test_enabled_packs_merge_their_gates_after_core(tmp_path: Path) -> None:
         *EXPECTED_GATES["data-engineering"],
         *EXPECTED_GATES["bi-pbip"],
         *EXPECTED_GATES["terraform"],
+        *EXPECTED_GATES["ai-engineering"],
+        *EXPECTED_GATES["github"],
         "custom",
     ]
 

@@ -33,11 +33,26 @@ from config import ConfigError, HarnessConfig
 from verify import RunResult
 
 REPO_ROOT = config.REPO_ROOT
+KIT_VERSION = "0.4.0"
 MIN_PYTHON = (3, 11)
 PROBE_TIMEOUT = 10
 HARNESS_TOOLS = frozenset({"ruff", "pyright", "pytest"})
 HOOKS_FILE = dialect.HOOKS_REL
 STALE_SHIM = verify.STALE_SHIM
+CORE_RULES = ("security.md", "ai-security.md", "behavior.md", "testing.md")
+CORE_AGENTS = ("researcher", "planner", "implementer", "code-reviewer", "security-auditor")
+CORE_SKILLS = (
+    "spec-fast-track",
+    "spec-driven",
+    "review",
+    "fix-bug",
+    "write-tests",
+    "verify-app",
+    "harness-setup",
+    "git-worktree-flow",
+    "repo-map",
+    "pr-impact-analysis",
+)
 
 Runner = Callable[[Sequence[str], int], RunResult]
 Which = Callable[[str], str | None]
@@ -53,6 +68,53 @@ class Check:
 
 def _first_line(text: str) -> str:
     return next((line.strip() for line in text.splitlines() if line.strip()), "no output")[:240]
+
+
+def check_version() -> Check:
+    return Check("kit-version", True, f"ai-harness {KIT_VERSION} (standalone)")
+
+
+def _check_bundle_tree(rules_dir: Path, agents_dir: Path, skills_dir: Path, label: str) -> Check:
+    missing: list[str] = []
+    for rule in CORE_RULES:
+        if not (rules_dir / rule).is_file():
+            missing.append(f"{label}rules/{rule}")
+    for agent in CORE_AGENTS:
+        if not (agents_dir / f"{agent}.md").is_file():
+            missing.append(f"{label}agents/{agent}.md")
+    for skill in CORE_SKILLS:
+        if not (skills_dir / skill / "SKILL.md").is_file():
+            missing.append(f"{label}skills/{skill}/SKILL.md")
+    if missing:
+        return Check(
+            "core-bundle",
+            False,
+            f"missing {len(missing)} Core Bundle file(s): {', '.join(missing)}",
+            "Run `python scripts/harness/cli.py init` (or `--force`) to restore the Core Bundle.",
+        )
+    return Check(
+        "core-bundle",
+        True,
+        f"{len(CORE_RULES)} rules, {len(CORE_AGENTS)} agents, {len(CORE_SKILLS)} skills present",
+    )
+
+
+def check_core_bundle(root: Path, *, external: bool = False) -> Check:
+    if external:
+        return Check("core-bundle", True, "external mode (core bundle from harness root)")
+    if (root / "plugin" / "plugin.json").is_file():
+        return _check_bundle_tree(
+            root / "plugin" / "rules",
+            root / "plugin" / "agents",
+            root / "plugin" / "skills",
+            "plugin/",
+        )
+    return _check_bundle_tree(
+        root / ".agents" / "rules",
+        root / ".agents" / "agents",
+        root / ".agents" / "skills",
+        ".agents/",
+    )
 
 
 def check_python(version: Sequence[int], executable: str) -> Check:
@@ -132,14 +194,37 @@ def enabled_packs(target: Path) -> tuple[str, ...]:
 
 
 def check_packs(
-    root: Path, packs: Sequence[str], *, harness_root: Path | None = None
+    root: Path,
+    packs: Sequence[str],
+    *,
+    harness_root: Path | None = None,
+    external: bool = False,
 ) -> list[Check]:
     checks: list[Check] = []
+    is_canonical = (root / "plugin" / "plugin.json").is_file()
     for name in packs:
         manifest = root / config.PACKS_RELATIVE / name / config.PACK_FILE
-        installed = manifest.is_file()
-        if installed:
+        hint = f"Run `python scripts/harness/cli.py init --packs {name}`."
+        if manifest.is_file():
+            installed = True
             detail = manifest.relative_to(root).as_posix()
+            if not external and not is_canonical:
+                try:
+                    pack = config.load_pack(root, name)
+                except ConfigError as exc:
+                    installed = False
+                    detail = str(exc)
+                else:
+                    missing: list[str] = []
+                    for skill in pack.skills:
+                        if not (root / ".agents" / "skills" / skill / "SKILL.md").is_file():
+                            missing.append(f".agents/skills/{skill}/SKILL.md")
+                    for agent in pack.agents:
+                        if not (root / ".agents" / "agents" / f"{agent}.md").is_file():
+                            missing.append(f".agents/agents/{agent}.md")
+                    if missing:
+                        installed = False
+                        detail = f"missing pack item(s): {', '.join(missing)}"
         elif (
             harness_root is not None
             and (harness_root / config.PACKS_RELATIVE / name / config.PACK_FILE).is_file()
@@ -147,13 +232,14 @@ def check_packs(
             installed = True
             detail = f"external:{config.PACKS_RELATIVE.as_posix()}/{name}/{config.PACK_FILE}"
         else:
+            installed = False
             detail = f"enabled in harness.toml but harness/packs/{name}/pack.toml is missing"
         checks.append(
             Check(
                 f"pack:{name}",
                 installed,
                 detail,
-                "" if installed else f"Run `python scripts/harness/cli.py init --packs {name}`.",
+                "" if installed else hint,
             )
         )
     return checks
@@ -247,15 +333,18 @@ def run_checks(
         else check_hooks_file(root)
     )
     checks = [
+        check_version(),
         check_python(version, executable),
         config_check,
         hooks_check,
+        check_core_bundle(root, external=external),
         check_local_agents(root),
     ]
     checks += check_packs(
         root,
         cfg.packs if cfg is not None else enabled_packs(target),
         harness_root=harness_fallback,
+        external=external,
     )
     if cfg is not None:
         checks += diagnose(cfg, runner=runner, which=which, root=root)

@@ -7,6 +7,8 @@
 name = "terraform"
 description = "Guardrails Terraform/OpenTofu: state remoto, zero segredos no tfstate, gate estatico terraform-sanity e hook PreToolUse terraform_guard."
 rules = ["rules/terraform.md"]
+skills = ["terraform-iac", "entra-fabric-oidc"]
+agents = ["azure-architect"]
 
 [[gates]]
 name = "terraform-sanity"

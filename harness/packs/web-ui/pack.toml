@@ -7,3 +7,11 @@
 name = "web-ui"
 description = "Regras de UI/UX para HTML, CSS e componentes: hierarquia, acessibilidade WCAG 2.2 AA e Core Web Vitals."
 rules = ["rules/ui_ux_design.md"]
+skills = [
+  "dtcg-design-tokens",
+  "dataviz-accessibility-darkmode",
+  "modular-monolith-bff",
+  "auth-bff-oauth",
+  "resilience-patterns",
+  "streamlit-production",
+]

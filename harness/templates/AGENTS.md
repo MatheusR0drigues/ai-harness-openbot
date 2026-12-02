@@ -1,15 +1,15 @@
 # AGENTS.md
 
 Contrato operacional para agentes de engenharia no **OpenBot** neste repositório (modo **hookless / CI-first**, `1 Gerente por repositório`, kit compartilhado em `/data/OpenBot/Shared/ai-harness-openbot`).
-Este arquivo é um mapa enxuto (mantenha em até 150 linhas; limite rígido de 200). Detalhes vivem nas regras do plugin global, `.agents/rules/` e skills.
+Este arquivo é um mapa enxuto (mantenha em até 150 linhas; limite rígido de 200). Detalhes vivem no Core Bundle local e nos packs em `.agents/rules/`, `.agents/agents/` e `.agents/skills/`.
 
 ## Projeto
 
-Ainda não preenchido. Antes de iniciar trabalho de feature, acione a skill `harness-setup` para registrar propósito, usuários e escopo em `.agents/rules/product.md`.
+Ainda não preenchido. Antes de iniciar trabalho de feature, acione a skill `harness-setup` em `.agents/skills/harness-setup/SKILL.md` para registrar propósito, usuários e escopo em `.agents/rules/product.md`.
 
 ## Stack
 
-Ainda não definida. Execute `harness-setup` para configurar `harness.toml` e ativar os packs aplicáveis (`python`, `node`, `web-ui`, `research-guard`, `data-engineering`, `bi-pbip`, `terraform`). O runtime de hooks e gates usa apenas biblioteca padrão Python (`>= 3.11`).
+Ainda não definida. Execute `harness-setup` para configurar `harness.toml` e ativar os packs aplicáveis entre os 9 disponíveis (`python`, `node`, `web-ui`, `research-guard`, `data-engineering`, `bi-pbip`, `terraform`, `ai-engineering`, `github`). O runtime de hooks e gates usa apenas biblioteca padrão Python (`>= 3.11`).
 
 ## Comandos
 
@@ -29,8 +29,9 @@ Em sistemas Unix onde `python` apontar para Python 2 ou não existir, utilize `p
 
 ## Topologia do Repositório
 
-- `.agents/rules/`: regras locais específicas do projeto (máximo de `24000` bytes por arquivo).
-- `.agents/skills/<skill>/SKILL.md`: skills específicas do repositório, quando houver.
+- `.agents/rules/`: Core Bundle (`security.md`, `ai-security.md`, `behavior.md`, `testing.md`), regras locais (`product.md`, `tech.md`, `structure.md`, `anti-patterns.md`) e regras de packs (máximo de `24000` bytes por arquivo).
+- `.agents/agents/`: 5 subagentes core (`researcher`, `planner`, `implementer`, `code-reviewer`, `security-auditor`) mais especialistas declarados pelos packs habilitados.
+- `.agents/skills/`: 10 skills de workflow do Core Bundle (`spec-fast-track`, `spec-driven`, `review`, `fix-bug`, `write-tests`, `verify-app`, `harness-setup`, `git-worktree-flow`, `repo-map`, `pr-impact-analysis`) e skills dos packs.
 - `.github/workflows/harness-verify.yml`: gate obrigatório de CI OpenBot projetado pelo `init`.
 - `specs/<feature>/`: especificações `spec-driven` (`requirements.md`, `design.md`, `tasks.md`, `progress.md`).
 - `scripts/harness/`: runtime `stdlib-only` de hooks, guardas e sensores determinísticos.
@@ -69,9 +70,9 @@ Em sistemas Unix onde `python` apontar para Python 2 ou não existir, utilize `p
 
 ## Mapa de Conhecimento
 
-- **Camada Quente (`always_on`):** `.agents/rules/product.md`, `.agents/rules/tech.md`, `.agents/rules/structure.md`.
-- **Camada Morna (`model_decision` / `glob`):** regras por escopo em `.agents/rules/<escopo>.md`.
-- **Camada Fria (sob demanda):** `docs/context/<arquivo>.md` (quando Perfil 3) e decisões arquiteturais em `docs/adr/`.
+- **Camada Quente (`always_on`):** `AGENTS.md`, `.agents/rules/security.md`, `.agents/rules/ai-security.md`, `.agents/rules/product.md`, `.agents/rules/tech.md`, `.agents/rules/structure.md`.
+- **Camada Morna (`model_decision` / `glob`):** `.agents/rules/behavior.md`, `.agents/rules/testing.md`, regras de packs em `.agents/rules/` e skills em `.agents/skills/`.
+- **Camada Fria (sob demanda):** subagentes em `.agents/agents/`, `docs/context/<arquivo>.md` (quando Perfil 3) e decisões arquiteturais em `docs/adr/`.
 - **Registro de erros (sob demanda):** `.agents/rules/anti-patterns.md`; projeto com registro próprio troca este caminho.
 - **Baseline de controles:** `harness/core.toml` e `harness.toml`.
 - **Kit compartilhado OpenBot:** `/data/OpenBot/Shared/ai-harness-openbot`.

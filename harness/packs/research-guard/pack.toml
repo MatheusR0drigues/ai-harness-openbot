@@ -7,3 +7,4 @@
 name = "research-guard"
 description = "Política de pesquisa OpenBot que restringe busca e leitura web a docs/ e aos sites de docs/links.txt."
 rules = ["rules/research-policy.md"]
+skills = ["vault-graph-rag"]

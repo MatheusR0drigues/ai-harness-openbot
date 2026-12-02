@@ -1,12 +1,15 @@
 """Project the local OpenBot harness kit into a target repository (stdlib only).
 
   python scripts/harness/cli.py init [--target PATH]
-      [--packs python,node,web-ui,research-guard,data-engineering,bi-pbip,terraform]
+      [--packs python,node,web-ui,research-guard,data-engineering,bi-pbip,
+               terraform,ai-engineering,github]
       [--dry-run] [--force]
 
 Run it from the ai-harness source repository (or point `--target` at the project). It writes:
   kit-owned      scripts/harness/*.py, harness/core.toml, harness/baseline.json,
-                 harness/packs/<pack>/** and the pack rules under .agents/rules/
+                 .agents/rules/{security,ai-security,behavior,testing}.md,
+                 .agents/agents/<agent>.md, .agents/skills/<skill>/**,
+                 harness/packs/<pack>/** and pack rules/skills/agents under .agents/
   project-owned  AGENTS.md, harness.toml, .github/workflows/harness-verify.yml,
                  .agents/rules/{anti-patterns,product,structure,tech}.md,
                  docs/adr/0000-template.md, docs/links.txt (research-guard only)
@@ -50,6 +53,20 @@ from config import ConfigError, Pack
 SOURCE_ROOT = config.REPO_ROOT
 TEMPLATES = Path("harness") / "templates"
 KIT_SCRIPTS = Path("scripts") / "harness"
+CORE_RULES = ("security.md", "ai-security.md", "behavior.md", "testing.md")
+CORE_AGENTS = ("researcher", "planner", "implementer", "code-reviewer", "security-auditor")
+CORE_SKILLS = (
+    "spec-fast-track",
+    "spec-driven",
+    "review",
+    "fix-bug",
+    "write-tests",
+    "verify-app",
+    "harness-setup",
+    "git-worktree-flow",
+    "repo-map",
+    "pr-impact-analysis",
+)
 HOOKS_TEMPLATE = "hooks.antigravity.json"
 HARNESS_TEMPLATE = "harness.toml"
 ADR_TEMPLATE = "docs/adr/0000-template.md"
@@ -71,7 +88,8 @@ PROJECT_NAME_PLACEHOLDER = re.compile(r'(?m)^name = "projeto-sem-nome"$')
 PACKS_PLACEHOLDER = re.compile(r"(?m)^enabled = \[\]$")
 USAGE = (
     "usage: cli.py init [--target PATH] "
-    "[--packs python,node,web-ui,research-guard,data-engineering,bi-pbip,terraform] "
+    "[--packs python,node,web-ui,research-guard,data-engineering,bi-pbip,"
+    "terraform,ai-engineering,github] "
     "[--dry-run] [--force]"
 )
 WRITE_STATUSES = frozenset({"create", "overwrite", "merge"})
@@ -159,30 +177,74 @@ def check_target(source: Path, target: Path) -> Path:
     return resolved
 
 
-def _read_bytes(path: Path) -> bytes:
+def _ensure_safe_source(path: Path, root: Path | None = None, *, allow_dir: bool = False) -> Path:
+    """Reject symlinks and paths that resolve outside `root` (OWASP A01 / ASI02)."""
+    if path.is_symlink() or os.path.islink(path):
+        raise InitError(f"kit source `{path.as_posix()}` is a symlink; refusing to read")
+    if root is not None:
+        resolved_root = root.resolve()
+        try:
+            path.resolve().relative_to(resolved_root)
+        except ValueError as exc:
+            raise InitError(
+                f"kit source `{path.as_posix()}` resolves outside `{root.as_posix()}`; "
+                "refusing to read"
+            ) from exc
+    if not allow_dir and not path.is_file():
+        raise InitError(f"kit file `{path.as_posix()}` is missing or not a file")
+    return path
+
+
+def _read_bytes(path: Path, root: Path | None = None) -> bytes:
+    _ensure_safe_source(path, root)
     try:
         return path.read_bytes()
     except OSError as exc:
         raise InitError(f"kit file `{path.as_posix()}` cannot be read ({exc})") from exc
 
 
-def _tree(folder: Path) -> Iterator[Path]:
+def _tree(folder: Path, root: Path | None = None) -> Iterator[Path]:
+    base_root = folder if root is None else root
+    _ensure_safe_source(folder, base_root, allow_dir=True)
+    if not folder.is_dir():
+        raise InitError(f"kit directory `{folder.as_posix()}` is missing or not a directory")
     for dirpath, dirnames, filenames in os.walk(folder):
+        current = Path(dirpath)
         dirnames[:] = sorted(d for d in dirnames if d not in SKIPPED_PARTS)
+        for dirname in dirnames:
+            _ensure_safe_source(current / dirname, base_root, allow_dir=True)
         for name in sorted(filenames):
-            path = Path(dirpath) / name
+            path = current / name
             if path.suffix not in SKIPPED_SUFFIXES:
+                _ensure_safe_source(path, base_root)
                 yield path
 
 
 def kit_files(source: Path) -> Iterator[tuple[str, bytes]]:
-    """Kit-owned runtime: every module in scripts/harness/ plus the controls baseline."""
+    """Kit-owned runtime: scripts/harness/*.py, core.toml, and the standalone Core Bundle."""
     scripts = sorted((source / KIT_SCRIPTS).glob("*.py"))
     if not scripts:
         raise InitError(f"kit source `{source.as_posix()}` has no {KIT_SCRIPTS.as_posix()}/")
     for path in scripts:
-        yield (KIT_SCRIPTS / path.name).as_posix(), _read_bytes(path)
-    yield config.CORE_RELATIVE.as_posix(), _read_bytes(source / config.CORE_RELATIVE)
+        yield (KIT_SCRIPTS / path.name).as_posix(), _read_bytes(path, source)
+    yield config.CORE_RELATIVE.as_posix(), _read_bytes(source / config.CORE_RELATIVE, source)
+
+    plugin_root = source / "plugin"
+    _ensure_safe_source(plugin_root, source, allow_dir=True)
+    if not plugin_root.is_dir():
+        raise InitError(f"kit source `{source.as_posix()}` has no plugin/ directory")
+    for rule in CORE_RULES:
+        yield f".agents/rules/{rule}", _read_bytes(plugin_root / "rules" / rule, plugin_root)
+    for agent in CORE_AGENTS:
+        yield (
+            f".agents/agents/{agent}.md",
+            _read_bytes(plugin_root / "agents" / f"{agent}.md", plugin_root),
+        )
+    for skill in CORE_SKILLS:
+        skill_root = plugin_root / "skills" / skill
+        for path in _tree(skill_root, root=plugin_root):
+            relative = path.relative_to(skill_root).as_posix()
+            yield f".agents/skills/{skill}/{relative}", _read_bytes(path, plugin_root)
 
 
 def load_packs(source: Path, names: Sequence[str]) -> tuple[Pack, ...]:
@@ -193,10 +255,26 @@ def load_packs(source: Path, names: Sequence[str]) -> tuple[Pack, ...]:
 
 
 def pack_files(source: Path, pack: Pack) -> Iterator[tuple[str, bytes]]:
-    for path in _tree(pack.root):
-        yield path.relative_to(source).as_posix(), _read_bytes(path)
+    for path in _tree(pack.root, root=pack.root):
+        yield path.relative_to(source).as_posix(), _read_bytes(path, pack.root)
     for rule in pack.rules:
-        yield f".agents/rules/{Path(rule).name}", _read_bytes(pack.root / rule)
+        yield f".agents/rules/{Path(rule).name}", _read_bytes(pack.root / rule, pack.root)
+    if not (pack.skills or pack.agents):
+        return
+    plugin_root = source / "plugin"
+    _ensure_safe_source(plugin_root, source, allow_dir=True)
+    if not plugin_root.is_dir():
+        raise InitError(f"kit source `{source.as_posix()}` has no plugin/ directory")
+    for skill in pack.skills:
+        skill_root = plugin_root / "skills" / skill
+        for path in _tree(skill_root, root=plugin_root):
+            relative = path.relative_to(skill_root).as_posix()
+            yield f".agents/skills/{skill}/{relative}", _read_bytes(path, plugin_root)
+    for agent in pack.agents:
+        yield (
+            f".agents/agents/{agent}.md",
+            _read_bytes(plugin_root / "agents" / f"{agent}.md", plugin_root),
+        )
 
 
 def render_hooks(source: Path, packs: Sequence[Pack]) -> bytes:
@@ -327,16 +405,19 @@ def plan(source: Path, options: Options) -> list[Action]:
     skipped = {path for path, _ in PROJECT_TEMPLATES if Path(path).stem in names}
     packs = load_packs(source, options.packs)
     entries: dict[str, tuple[bytes, bool]] = {}
-    kit: list[tuple[str, bytes]] = [*kit_files(source)]
+    kit_map: dict[str, bytes] = {}
+    raw_kit: list[tuple[str, bytes]] = [*kit_files(source)]
     for pack in packs:
-        kit.extend(pack_files(source, pack))
+        raw_kit.extend(pack_files(source, pack))
     if dialect.HOOKS_REL:
-        kit.append((dialect.HOOKS_REL, render_hooks(source, packs)))
-    # The hooks digest covers only the kit entries, which a merge copies from the rendered file.
-    kit.append((check_tamper.BASELINE_REL, check_tamper.render_baseline(dict(kit))))
-    for relative, data in kit:
-        if relative in entries and entries[relative][0] != data:
+        raw_kit.append((dialect.HOOKS_REL, render_hooks(source, packs)))
+    for relative, data in raw_kit:
+        if relative in kit_map and kit_map[relative] != data:
             raise InitError(f"two kit sources want to write `{relative}` with different content")
+        kit_map[relative] = data
+    # The hooks digest covers only the kit entries, which a merge copies from the rendered file.
+    kit_map[check_tamper.BASELINE_REL] = check_tamper.render_baseline(kit_map)
+    for relative, data in kit_map.items():
         entries[relative] = (data, True)
     for relative, data in project_files(source, target, options.packs):
         if relative in entries:
