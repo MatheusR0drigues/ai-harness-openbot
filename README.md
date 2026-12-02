@@ -1,24 +1,42 @@
 # ai-harness
 
-Fonte canônica do harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0).
+Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.4.0** (licença [MIT](LICENSE)).
 
-Este repositório consolida regras universais em PT-BR, skills de workflow, subagentes nativos, hooks de ciclo de vida, guardas de segurança e gates determinísticos em uma arquitetura híbrida composta por **Plugin Global** + **Kit Local por Repositório** ([ADR-0012](docs/adr/0012-antigravity-hybrid-consolidation.md)).
+O `ai-harness` transforma qualquer repositório em um ambiente seguro e verificável para agentes: regras universais em PT-BR, skills de workflow, subagentes nativos, hooks de ciclo de vida, guardas de segurança em tempo real e gates determinísticos. A partir da v0.4.0, tudo isso é projetado **dentro do próprio repositório** por um único comando (`cli.py init`), sem depender de instalação global ([ADR-0038](docs/adr/0038-standalone-kit-and-opensource-packaging.md)).
 
 > [!NOTE]
 > Em runtime, todos os scripts do harness (`scripts/harness/`, `plugin/scripts/` e `harness/packs/`) dependem apenas da biblioteca padrão do Python (`>= 3.11`, `[project] dependencies = []`). Ferramentas como `pytest`, `ruff` e `pyright` são usadas apenas no desenvolvimento do próprio `ai-harness` via `uv`.
 
 ---
 
-## Como a arquitetura funciona
+## O que mudou na v0.4.0
 
-O `ai-harness` separa o que é **global para todas as conversas** do que é **específico de cada repositório**:
+- **Kit local 100% standalone:** o modo `hybrid` foi removido. `cli.py init` projeta o Core Bundle (regras, subagentes e skills) em `<alvo>/.agents/` e nunca lê nem grava na configuração global. O repositório consumidor fica autônomo e reproduzível só com o que está no Git.
+- **Packs declarativos:** cada `pack.toml` pode declarar `rules`, `skills`, `agents`, `gates` e `hooks`. Skills compartilhadas entre packs são deduplicadas, e symlinks ou caminhos que escapam da origem/destino são recusados.
+- **9 packs:** entram `ai-engineering` e `github`; `terraform` passa a entregar skills e subagente de forma declarativa.
+- **Guardas de Git e PR:** `git_workflow` exige worktree dedicada fora de `main`/`master`, `subagent_routing` exige modelo leve para subagentes e `pr_confirmation` pede confirmação humana antes de abrir Pull Request.
+- **Diagnóstico:** `doctor.py` reporta a versão do kit (`KIT_VERSION`) e a presença do Core Bundle e dos `skills`/`agents` dos packs habilitados.
+
+---
+
+## Como a arquitetura funciona
 
 | Superfície | Origem no repo | Onde atua | O que entrega |
 | :--- | :--- | :--- | :--- |
-| **Plugin Global** | `plugin/` | `/data/OpenBot/Shared/ai-harness-openbot/` | Regras universais em PT-BR, 32 skills (`spec-driven`, `spec-fast-track`, `review`, `fix-bug`, `write-tests`, `verify-app`, `harness-setup`, `create-specialist` e 24 skills de domínio), 10 subagentes nativos e scripts auxiliares (`check_secrets.py`, `validate_spec.py`). **Não** injeta CI gate nem altera `mcp_config.json`. |
-| **Kit Local** | `scripts/harness/` + `harness/` | Cada repositório alvo via `cli.py init` | Gate de CI em `.github/workflows/harness-verify.yml`, baseline obrigatório em `harness/core.toml`, motor DAG (`dag_runner.py`), `check_tamper.py` + `harness/baseline.json`, runner `verify.py` e packs opt-in por stack. |
+| **Kit Local (standalone)** | `scripts/harness/` + `harness/` + `plugin/` | Cada repositório alvo, via `cli.py init` | Core Bundle e packs em `<alvo>/.agents/`, gate de CI em `.github/workflows/harness-verify.yml`, motor DAG (`dag_runner.py`), baseline `harness/core.toml`, `check_tamper.py` + `harness/baseline.json` e runner `verify.py`. É o modo principal. |
+| **Plugin Global (opcional)** | `plugin/` | `/data/OpenBot/Shared/ai-harness-openbot/` | Catálogo completo: regras universais, 31 skills, 10 subagentes e scripts auxiliares (`check_secrets.py`, `validate_spec.py`, `pr_via_rest_api.py`). **Não** injeta CI gate nem altera `mcp_config.json`. |
 
-Essa separação evita que hooks de código rodem em workspaces sem `scripts/harness/` e elimina sincronização automática entre múltiplos repositórios por CI ou GitHub App (o fluxo legado `propagate.yml` foi substituído por projeção explícita via `cli.py init`).
+O `plugin/` é a fonte única do conteúdo: `init` copia dele apenas o Core Bundle e o que os packs escolhidos declaram, mantendo cada projeto enxuto. Não há sincronização automática entre repositórios por CI ou GitHub App; atualizar o kit é sempre uma reexecução explícita de `cli.py init --force`.
+
+### Core Bundle (projetado em todo repositório)
+
+| Tipo | Itens |
+| :--- | :--- |
+| Regras (`4`) | `security.md`, `ai-security.md`, `behavior.md`, `testing.md` |
+| Subagentes (`5`) | `researcher`, `planner`, `implementer`, `code-reviewer`, `security-auditor` |
+| Skills (`10`) | `spec-fast-track`, `spec-driven`, `review`, `fix-bug`, `write-tests`, `verify-app`, `harness-setup`, `git-worktree-flow`, `repo-map`, `pr-impact-analysis` |
+
+As camadas de contexto da [ADR-0016](docs/adr/0016-repository-context-profiles.md) são preservadas no repositório consumidor: camada quente (`AGENTS.md` + regras do projeto), morna (regras de packs + skills) e fria (subagentes, `docs/adr/` e `specs/`).
 
 ---
 
@@ -26,27 +44,25 @@ Essa separação evita que hooks de código rodem em workspaces sem `scripts/har
 
 | Caminho | Finalidade |
 | :--- | :--- |
-| `plugin/` | Pacote distribuível do Plugin Global OpenBot (`plugin/plugin.json`, `plugin/rules/`, `plugin/skills/`, `plugin/agents/`, `plugin/scripts/`). |
-| `scripts/harness/` | Runtime `stdlib-only` dos hooks, guardas, scanners de segurança/estrutura, `verify.py`, `doctor.py`, `check_tamper.py` e instalador `init.py`. |
-| `harness/core.toml` | Baseline obrigatório com os `required_gates` e `required_guards` mesclados antes do `harness.toml` de cada projeto ([ADR-0011](docs/adr/0011-split-core-and-project-config.md)). |
+| `plugin/` | Catálogo distribuível: `plugin/plugin.json`, `plugin/rules/`, `plugin/skills/` (31), `plugin/agents/` (10) e `plugin/scripts/`. |
+| `scripts/harness/` | Runtime `stdlib-only`: CLI, dispatcher de hooks (`hook.py`), guardas (`guards.py`), scanners, `verify.py`, `doctor.py`, `check_tamper.py` e `init.py`. |
+| `harness/core.toml` | Baseline obrigatório com `required_gates` e `required_guards`, mesclado antes do `harness.toml` de cada projeto ([ADR-0011](docs/adr/0011-split-core-and-project-config.md)). |
 | `harness/baseline.json` | Hashes SHA-256 (LF) dos arquivos protegidos do kit para detecção de adulteração ([ADR-0014](docs/adr/0014-tamper-detection-baseline.md)). |
-| `harness/templates/` | Templates limpos usados pelo `init.py` para inicializar novos projetos (`AGENTS.md`, `harness.toml`, `harness-verify.yml`, regras e `anti-patterns.md`). |
-| `harness/packs/` | Packs opt-in por stack: `python`, `node`, `web-ui`, `research-guard`, `data-engineering`, `bi-pbip` e `terraform`. |
+| `harness/templates/` | Sementes `project-owned` usadas pelo `init.py` (`AGENTS.md`, `harness.toml`, `harness-verify.yml`, `product.md`, `tech.md`, `structure.md`, `anti-patterns.md`, `links.txt`). |
+| `harness/packs/` | 9 packs opt-in por stack: `python`, `node`, `web-ui`, `research-guard`, `data-engineering`, `bi-pbip`, `terraform`, `ai-engineering` e `github`. |
+| `harness.toml` | Configuração deste repositório: gates do grupo `harness` e escopo dos scanners locais. |
 | `workflows/spec_dag_runner.py` | Entrypoint `run_workflow` para execução DAG Nível 2 (`specs/<feature>/tasks.md`) com SQLite compartilhado. |
 | `docs/` | Decisões arquiteturais (`docs/adr/`), [guia de setup](docs/agent-setup.md), [princípios](docs/harness-principles.md) e [modelo de ameaças](docs/llm-threat-model.md). |
-| `tests/` | Suíte determinística (`tests/harness/`) e fixtures de payloads/specs (`tests/fixtures/`), sem rede real, relógio real ou `sleep`. |
+| `specs/` | Especificações `spec-driven`, uma pasta por feature (`requirements.md`, `design.md`, `tasks.md`, `progress.md`). |
+| `tests/` | Suíte determinística (`tests/harness/`) e fixtures (`tests/fixtures/`), sem rede real, relógio real ou `sleep`. |
 
 ---
 
 ## Guia rápido de uso
 
-### 1. Sincronizar o Repositório Compartilhado (`/data/OpenBot/Shared/ai-harness-openbot`)
+### 1. Instalar o kit em um repositório (`cli.py init`)
 
-No ambiente **OpenBot**, sincronize esta árvore exportada em `/data/OpenBot/Shared/ai-harness-openbot` como referência compartilhada única de regras, 32 skills (incluindo `verify-app`), 9 subagentes (`.agents/agents/`, `plugin/agents/` e `claude/agents/` para runtime Claude Code), kit local (`scripts/harness/`) e orquestrador DAG (`workflows/spec_dag_runner.py`).
-
-### 2. Instalar o Kit Local em outro repositório (`cli.py init`)
-
-Sempre simule primeiro com `--dry-run` e aplique escolhendo os packs adequados à stack do projeto (a partir do clone deste repositório ou substituindo pelo caminho local de `ai-harness`):
+A partir de um clone deste repositório, simule primeiro com `--dry-run` e depois aplique com os packs da stack do projeto:
 
 ```powershell
 # Simular sem gravar arquivos
@@ -55,17 +71,24 @@ python scripts\harness\cli.py init --target <caminho-do-projeto> --packs python 
 # Instalar o kit + packs escolhidos
 python scripts\harness\cli.py init --target <caminho-do-projeto> --packs python,web-ui
 
-# Atualizar arquivos gerenciados pelo kit em projeto existente
+# Atualizar os arquivos gerenciados pelo kit em um projeto existente
 python scripts\harness\cli.py init --target <caminho-do-projeto> --packs python --force
 ```
 
-O `init.py` separa estritamente dois grupos de arquivos no repositório de destino (`<alvo>`):
-- **`kit-owned` (atualizáveis com `--force`; conflito aborta sem `--force`):** `scripts/harness/`, `harness/core.toml`, `harness/baseline.json`, pastas de packs instalados em `harness/packs/` e regras dos packs gravadas em `<alvo>/.agents/rules/`.
-- **`project-owned` (criados uma vez a partir de `harness/templates/` e nunca sobrescritos, nem com `--force`):** `AGENTS.md`, `harness.toml`, `.github/workflows/harness-verify.yml`, `<alvo>/.agents/rules/{product,tech,structure,anti-patterns}.md`, `docs/adr/0000-template.md` e `<alvo>/docs/links.txt` (quando `research-guard` está selecionado).
+O plano inteiro é calculado e validado antes da primeira escrita: pedido inválido ou conflito não grava nada. No destino (`<alvo>`), os arquivos se dividem em três grupos:
+
+- **`kit-owned`** (atualizáveis com `--force`; conflito aborta sem `--force`): `scripts/harness/`, `harness/core.toml`, `harness/baseline.json`, Core Bundle em `<alvo>/.agents/{rules,agents,skills}/`, pastas dos packs em `harness/packs/` e regras/skills/subagentes dos packs em `<alvo>/.agents/`.
+- **`project-owned`** (criados uma vez e nunca sobrescritos, nem com `--force`): `AGENTS.md`, `harness.toml`, `.github/workflows/harness-verify.yml`, `<alvo>/.agents/rules/{product,tech,structure,anti-patterns}.md`, `docs/adr/0000-template.md` e `<alvo>/docs/links.txt` (quando `research-guard` está selecionado). Sementes listadas em `[init] skip_templates` do `harness.toml` do alvo são puladas.
+
+Depois do `init`, rode no repositório alvo `python scripts/harness/doctor.py` para conferir versão, Core Bundle e packs, e `python scripts/harness/verify.py` para executar os gates.
+
+### 2. Sincronizar o Repositório Compartilhado (`/data/OpenBot/Shared/ai-harness-openbot`)
+
+No ambiente **OpenBot**, sincronize esta árvore exportada em `/data/OpenBot/Shared/ai-harness-openbot` como referência compartilhada única de regras, 32 skills (incluindo `verify-app`), 9 subagentes (`.agents/agents/`, `plugin/agents/` e `claude/agents/` para runtime Claude Code), kit local (`scripts/harness/`) e orquestrador DAG (`workflows/spec_dag_runner.py`).
 
 ### 3. Desenvolver e verificar dentro deste repositório
 
-Pré-requisito de desenvolvimento local: `uv` + Python `>= 3.11`.
+Pré-requisito: `uv` + Python `>= 3.11`.
 
 ```powershell
 uv sync
@@ -75,6 +98,7 @@ uv sync
 | :--- | :--- |
 | Gate rápido (entre tarefas) | `uv run python scripts/harness/verify.py --fast` |
 | Gate completo (conclusão) | `uv run python scripts/harness/verify.py` |
+| Apenas um grupo de gates | `uv run python scripts/harness/verify.py --group core` |
 | Diagnóstico do ambiente | `uv run python scripts/harness/doctor.py` |
 | Integridade SHA-256 dos controles | `uv run python scripts/harness/check_tamper.py` |
 | Suíte de testes | `uv run pytest` |
@@ -83,9 +107,11 @@ uv sync
 | Validação das specs | `uv run python scripts/harness/validate_spec.py --all` |
 | Estrutura do harness e do `plugin/` | `uv run python scripts/harness/check_structure.py` |
 
+`verify.py` executa os gates de `harness/core.toml` e `harness.toml` em ordem, para na primeira falha e imprime o gate, a saída relevante e a dica de correção. Gates com `requires_glob` sem arquivo correspondente aparecem como `SKIPPED`.
+
 ---
 
-## Controles, guardas e packs incluídos
+## Controles, guardas e packs
 
 ### Modo Hookless e CI-First OpenBot (`workflows/spec_dag_runner.py` e `.github/workflows/harness-verify.yml`)
 - **Sem hooks locais bloqueantes:** `scripts/harness/dialect.py` opera em modo hookless (`HOOKS_REL = ""`, `IS_HOOKLESS = True`); não há arquivo local de hooks nem interceptação local bloqueante de ferramentas.
@@ -94,23 +120,39 @@ uv sync
 - **Gate de CI projetado (`harness/templates/harness-verify.yml`):** `cli.py init` grava `.github/workflows/harness-verify.yml` com `permissions: contents: read`, Actions fixadas por SHA-40 e zero secrets, executando `python scripts/harness/check_tamper.py` e `python scripts/harness/verify.py`.
 
 ### Gates obrigatórios (`harness/core.toml`)
-`secrets`, `untrusted`, `controls`, `code-risks`, `specs` e `structure` — todos marcados `fast = true`, complementados neste repositório pelos gates `harness` definidos em `harness.toml` (`ruff-format`, `ruff-lint`, `pyright`, `pytest`, `test-determinism`).
+
+`secrets`, `untrusted`, `controls`, `code-risks`, `specs` e `structure`, todos `fast = true`. Neste repositório, o `harness.toml` acrescenta o grupo `harness`: `ruff-format`, `ruff-lint`, `pyright`, `pytest` e `test-determinism`.
 
 ### Packs opt-in (`harness/packs/`)
 
-| Pack | Regras incluídas | Gates / Hooks adicionados |
-| :--- | :--- | :--- |
-| `python` | `python.md` | `py-format`, `py-lint` (`ruff`), `py-types` (`pyright`), `py-tests` (`pytest`), `py-audit`, `py-determinism` e `py-comments` (AST). |
-| `node` | `node.md` | `node-lint`, `node-types`, `node-tests` e `node-audit` via scripts do `package.json`. |
-| `web-ui` | `ui_ux_design.md` | Sem gates próprios; regras de acessibilidade WCAG 2.2 AA e Core Web Vitals. |
-| `research-guard` | `research-policy.md` | Política declarativa (`research-policy.md`) restringindo consulta a `docs/` e sites autorizados em `<alvo>/docs/links.txt` (modelo em `harness/templates/links.txt`), sem hook local. |
-| `data-engineering` | `data-engineering.md` | `spark-antipatterns` (AST PySpark/Delta). |
-| `bi-pbip` | `bi-pbip.md` | `pbip-sanity` (indentação TMDL e proteção contra PII em filtros JSON). |
-| `terraform` | `terraform.md` | `terraform-sanity` (análise estática `.tf`) e guardrails declarativos contra comandos mutantes e leitura de `.tfstate`/`.tfvars`, sem hook local. |
+| Pack | Regras | Skills e subagentes | Gates / hooks |
+| :--- | :--- | :--- | :--- |
+| `python` | `python.md` | — | `py-format`, `py-lint` (`ruff`), `py-types` (`pyright`), `py-tests` (`pytest`), `py-audit`, `py-determinism` e `py-comments` (AST). |
+| `node` | `node.md` | — | `node-lint`, `node-types`, `node-tests` e `node-audit` via scripts do `package.json`. |
+| `web-ui` | `ui_ux_design.md` | `dtcg-design-tokens`, `dataviz-accessibility-darkmode`, `modular-monolith-bff`, `auth-bff-oauth`, `resilience-patterns`, `streamlit-production` | Sem gates; WCAG 2.2 AA e Core Web Vitals. |
+| `research-guard` | `research-policy.md` | `vault-graph-rag` | Política declarativa (`research-policy.md`) restringindo consulta a `docs/` e sites autorizados em `<alvo>/docs/links.txt` (modelo em `harness/templates/links.txt`), sem hook local. |
+| `data-engineering` | `data-engineering.md` | `medallion-lakeflow`, `spark-delta-optimization`, `data-contracts-odcs`, `schema-drift-gatekeeper`, `etl-queue-wip`, `pipeline-ci-cd` + `databricks-architect` | `spark-antipatterns` (AST PySpark/Delta). |
+| `bi-pbip` | `bi-pbip.md` | `powerbi-pbip-tmdl`, `dataviz-accessibility-darkmode` + `powerbi-architect` | `pbip-sanity` (estrutura PBIR/`$schema`, lint DAX/BPA, indentação TMDL e PII em filtros JSON). |
+| `terraform` | `terraform.md` | `terraform-iac`, `entra-fabric-oidc` + `azure-architect` | `terraform-sanity` (análise estática `.tf`) e guardrails declarativos contra comandos mutantes e leitura de `.tfstate`/`.tfvars`, sem hook local. |
+| `ai-engineering` | — | `mcp-governance`, `secure-rag-design`, `create-specialist` + `claude-architect` | Sem gates; governança MCP e RAG seguro. |
+| `github` | — | `pipeline-ci-cd` + `github-architect` | Sem gates; CI/CD com OIDC e Actions fixadas por SHA. |
+
+---
+
+## Fluxo de trabalho com o agente
+
+O roteamento em tiers ([ADR-0015](docs/adr/0015-domain-packs-and-3-tier-routing.md)) usa as skills do Core Bundle:
+
+- **Tier 0 (micro):** edição direta + `verify --fast` + inspeção do diff.
+- **Tier 1 (`spec-fast-track`):** plano curto no chat, delegação ao `researcher`/`implementer` em modelo leve e `verify --fast`.
+- **Tier 2 (`spec-driven`):** feature, contrato, arquitetura, segurança ou mais de 5 arquivos seguem `specs/<feature>/` (`Specify -> Design -> Tasks -> Implement`), gate completo e revisão por `code-reviewer` (+ `security-auditor` em superfície sensível).
+- **Bugs (`fix-bug`):** começam por um teste de regressão que falha primeiro.
+- **Git (`git-worktree-flow`):** toda edição em worktree `../wt-<repo>-<slug>` com branch `feat|fix|chore/<slug>`; abrir PR só com confirmação humana.
 
 ---
 
 ## Governança e documentos de referência
 
-- **Raiz de recuperação ([ADR-0009](docs/adr/0009-lock-the-bootstrap-root.md)):** `scripts/harness/cli.py` é protegido contra edição por agentes; qualquer ajuste intencional deve ser feito pelo humano fora da sessão, seguido de `uv run python scripts/harness/check_tamper.py --update` e `uv run python scripts/harness/verify.py`.
-- **Documentação completa:** consulte [AGENTS.md](AGENTS.md), [docs/agent-setup.md](docs/agent-setup.md), [docs/harness-principles.md](docs/harness-principles.md), [docs/llm-threat-model.md](docs/llm-threat-model.md) e as ADRs em `docs/adr/`.
+- **Raiz de recuperação ([ADR-0009](docs/adr/0009-lock-the-bootstrap-root.md)):** `scripts/harness/cli.py` é protegido contra edição por agentes; ajustes intencionais são feitos pelo humano fora da sessão, seguidos de `uv run python scripts/harness/check_tamper.py --update` e `uv run python scripts/harness/verify.py`.
+- **Mudança de controle:** desativar ou enfraquecer hooks, guardas ou gates exige ADR em `docs/adr/` no mesmo conjunto de mudanças.
+- **Documentação completa:** [AGENTS.md](AGENTS.md), [docs/agent-setup.md](docs/agent-setup.md), [docs/harness-principles.md](docs/harness-principles.md), [docs/llm-threat-model.md](docs/llm-threat-model.md) e as ADRs em `docs/adr/`.
