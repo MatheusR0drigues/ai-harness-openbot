@@ -820,6 +820,22 @@ def test_plan_mode_bridge_to_spec_driven_in_agents_and_behavior() -> None:
         )
 
 
+def test_git_rules_describe_worktree_as_optional() -> None:
+    """Spec optional-worktree 4.1: feature branch is mandatory, the worktree is a choice."""
+    for rel in (
+        "plugin/rules/behavior.md",
+        "plugin/rules/AGENTS.md",
+        "harness/templates/AGENTS.md",
+        "plugin/skills/git-worktree-flow/SKILL.md",
+    ):
+        text = (ROOT / rel).read_text(encoding="utf-8").lower()
+        assert "opcional" in text, rel
+        assert "branch de feature" in text, rel
+        assert "`main`/`master`" in text, rel
+        assert "nunca no checkout principal" not in text, rel
+        assert "worktree irmã dedicada" not in text, rel
+
+
 def test_subagent_concurrency_caps_in_behavior_and_spec_driven() -> None:
     behavior_text = (PLUGIN / "rules" / "behavior.md").read_text(encoding="utf-8")
     skill_text = (PLUGIN / "skills" / "spec-driven" / "SKILL.md").read_text(encoding="utf-8")

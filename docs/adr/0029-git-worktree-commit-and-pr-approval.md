@@ -1,7 +1,7 @@
 # ADR-0029: Fluxo Git com Worktrees Obrigatórias, Commit Livre e PR com Permissão
 
 - Date: 2026-11-27
-- Status: Accepted
+- Status: Accepted (obrigatoriedade de worktree substituída pela `ADR-0039`; commit livre e PR com permissão seguem válidos)
 
 ## Context
 

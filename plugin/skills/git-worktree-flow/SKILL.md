@@ -1,31 +1,38 @@
 ---
 name: git-worktree-flow
-description: "Padroniza o ciclo Git com worktree dedicada (../wt-<repo>-<slug>), commits livres após tarefas com verify --fast verde, push livre em branch de feature e pedido explícito de permissão para abrir Pull Request ao fim da demanda."
+description: "Padroniza o ciclo Git em branch de feature, com worktree dedicada opcional (../wt-<repo>-<slug>), commits livres após tarefas com verify --fast verde, push livre em branch de feature e pedido explícito de permissão para abrir Pull Request ao fim da demanda."
 ---
 
-# Fluxo Git com Worktree e Permissão de PR (`git-worktree-flow`)
+# Fluxo Git com Branch de Feature, Worktree Opcional e Permissão de PR (`git-worktree-flow`)
 
-Define o ciclo padrão para qualquer alteração de código ou documentação no repositório, garantindo isolamento em `git worktree`, commits frequentes e controle humano na abertura de Pull Requests.
+Define o ciclo padrão para qualquer alteração de código ou documentação no repositório: branch de feature obrigatória, `git worktree` opcional, commits frequentes e controle humano na abertura de Pull Requests.
 
-## 1. Preparação da Worktree
+## 1. Preparação da Branch
 
-1. **Verifique o contexto atual** (guarda anti-aninhamento):
-   - Compare `git rev-parse --git-dir` e `git rev-parse --git-common-dir`. Se forem iguais, você está no checkout principal — **não edite nem commite aí**.
-2. **Crie uma worktree irmã fora da árvore principal:**
-   ```bash
-   git fetch origin
-   git worktree add ../wt-<repo>-<slug> -b <feat|fix|chore>/<slug> origin/main
-   ```
+1. **Verifique o contexto atual:**
+   - `git branch --show-current` mostra a branch. Em `main`/`master` a guarda `git_workflow` bloqueia edição, commit e push: troque de branch antes de editar.
+   - Compare `git rev-parse --git-dir` e `git rev-parse --git-common-dir`. Se forem diferentes, a sessão já está em uma worktree (criada pelo próprio agente ou irmã `../wt-<repo>-<slug>`): continue nela e **não** crie outra aninhada.
+2. **Escolha onde trabalhar:**
+   - **No checkout atual (padrão para uma única frente de trabalho):**
+     ```bash
+     git fetch origin
+     git switch -c <feat|fix|chore>/<slug> origin/main
+     ```
+   - **Em worktree dedicada (opcional; recomendada para trabalho em paralelo ou quando o checkout tem mudanças de outra tarefa):**
+     ```bash
+     git fetch origin
+     git worktree add ../wt-<repo>-<slug> -b <feat|fix|chore>/<slug> origin/main
+     ```
    (Em repositórios locais sem remoto `origin`, use `main` como base.)
-3. **Instale dependências por worktree:**
+3. **Instale dependências por worktree, se usar uma:**
    - Execute `uv sync` (ou `pnpm install` / `npm ci`) dentro da própria worktree.
    - **Nunca** crie symlinks de `.venv` ou `node_modules` entre worktrees.
 
 ## 2. Cadência de Commit e Push
 
-- **Commit livre:** após concluir uma tarefa relevante ou um fluxo com `verify --fast` (ou suíte/lint rápido) verde, faça `git add` seletivo e `git commit` na branch da worktree.
+- **Commit livre:** após concluir uma tarefa relevante ou um fluxo com `verify --fast` (ou suíte/lint rápido) verde, faça `git add` seletivo e `git commit` na branch de feature.
 - **Push livre em branch de feature:** `git push -u origin <feat|fix|chore>/<slug>` é livre para checkpoint remoto.
-- **Proibido em `main`/`master`:** nunca edite, commite ou faça push direto para `main` ou `master`.
+- **Proibido em `main`/`master`:** nunca edite, commite ou faça push direto para `main` ou `master`, no checkout principal ou em worktree.
 
 ## 3. Abertura de Pull Request (Fim da Demanda)
 
@@ -37,7 +44,7 @@ Define o ciclo padrão para qualquer alteração de código ou documentação no
 
 ## 4. Limpeza Pós-Merge
 
-- Nunca apague worktrees com `rm -rf`:
+- Se usou worktree, nunca a apague com `rm -rf`:
   ```bash
   git worktree remove ../wt-<repo>-<slug>
   git worktree prune

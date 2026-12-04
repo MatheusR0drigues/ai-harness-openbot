@@ -81,6 +81,6 @@ Quando não houver subagente disponível, ou a revisão precisar acontecer no me
 
 ## 10. Fluxo Git
 
-- Trabalhe sempre em worktree irmã dedicada (`../wt-<repo>-<slug>`, branch `feat|fix|chore/<slug>`), seguindo `git-worktree-flow`.
-- Faça commits livres na branch da worktree ao concluir tarefas relevantes ou fluxos com `verify --fast` verde; push na branch de feature também é livre.
+- Trabalhe sempre em branch de feature (`feat|fix|chore/<slug>`), seguindo `git-worktree-flow`. A worktree dedicada é opcional: use-a para trabalho em paralelo ou quando a sessão já abrir em uma (worktree criada pelo próprio agente ou irmã `../wt-<repo>-<slug>`).
+- Faça commits livres na branch de feature ao concluir tarefas relevantes ou fluxos com `verify --fast` verde; push na branch de feature também é livre.
 - Nunca edite, commite ou faça push direto em `main`/`master`. Peça permissão explícita para abrir o PR somente ao concluir a demanda.

@@ -14,7 +14,7 @@ O `ai-harness` transforma qualquer repositório em um ambiente seguro e verific�
 - **Kit local 100% standalone:** o modo `hybrid` foi removido. `cli.py init` projeta o Core Bundle (regras, subagentes e skills) em `<alvo>/.agents/` e nunca lê nem grava na configuração global. O repositório consumidor fica autônomo e reproduzível só com o que está no Git.
 - **Packs declarativos:** cada `pack.toml` pode declarar `rules`, `skills`, `agents`, `gates` e `hooks`. Skills compartilhadas entre packs são deduplicadas, e symlinks ou caminhos que escapam da origem/destino são recusados.
 - **9 packs:** entram `ai-engineering` e `github`; `terraform` passa a entregar skills e subagente de forma declarativa.
-- **Guardas de Git e PR:** `git_workflow` exige worktree dedicada fora de `main`/`master`, `subagent_routing` exige modelo leve para subagentes e `pr_confirmation` pede confirmação humana antes de abrir Pull Request.
+- **Guardas de Git e PR:** `git_workflow` bloqueia edição, commit e push em `main`/`master` (worktree opcional), `subagent_routing` exige modelo leve para subagentes e `pr_confirmation` pede confirmação humana antes de abrir Pull Request.
 - **Diagnóstico:** `doctor.py` reporta a versão do kit (`KIT_VERSION`) e a presença do Core Bundle e dos `skills`/`agents` dos packs habilitados.
 
 ---
@@ -147,7 +147,7 @@ O roteamento em tiers ([ADR-0015](docs/adr/0015-domain-packs-and-3-tier-routing.
 - **Tier 1 (`spec-fast-track`):** plano curto no chat, delegação ao `researcher`/`implementer` em modelo leve e `verify --fast`.
 - **Tier 2 (`spec-driven`):** feature, contrato, arquitetura, segurança ou mais de 5 arquivos seguem `specs/<feature>/` (`Specify -> Design -> Tasks -> Implement`), gate completo e revisão por `code-reviewer` (+ `security-auditor` em superfície sensível).
 - **Bugs (`fix-bug`):** começam por um teste de regressão que falha primeiro.
-- **Git (`git-worktree-flow`):** toda edição em worktree `../wt-<repo>-<slug>` com branch `feat|fix|chore/<slug>`; abrir PR só com confirmação humana.
+- **Git (`git-worktree-flow`):** toda edição em branch `feat|fix|chore/<slug>`, com worktree `../wt-<repo>-<slug>` opcional; abrir PR só com confirmação humana.
 
 ---
 

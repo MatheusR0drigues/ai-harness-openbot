@@ -2511,10 +2511,7 @@ def _check_git_workflow_push(rest: Sequence[str], target_dir: Path) -> str | Non
     info = _worktree_info(target_dir)
 
     if len(positional) == 1 and _is_protected_ref(positional[0]):
-        return (
-            f"pushing `{positional[0]}` directly is blocked; push a feature branch from a "
-            "linked worktree."
-        )
+        return f"pushing `{positional[0]}` directly is blocked; push a feature branch instead."
 
     for refspec in refspecs:
         cleaned = refspec.lstrip("+")
@@ -2529,26 +2526,14 @@ def _check_git_workflow_push(rest: Sequence[str], target_dir: Path) -> str | Non
                     f"pushing to or from protected branch `{part}` is blocked; push a feature "
                     "branch instead."
                 )
-        if parts[0] == "HEAD" and info is not None:
-            _, is_linked, branch = info
-            if not is_linked or branch in _PROTECTED_BRANCHES:
-                return (
-                    "pushing `HEAD` from the main checkout or a protected branch is blocked; "
-                    "switch to a feature branch in a linked worktree."
-                )
+        if parts[0] == "HEAD" and info is not None and info[2] in _PROTECTED_BRANCHES:
+            return (
+                f"pushing `HEAD` from protected branch `{info[2]}` is blocked; switch to a "
+                "feature branch."
+            )
 
-    if not refspecs and info is not None:
-        _, is_linked, branch = info
-        if branch in _PROTECTED_BRANCHES:
-            return (
-                f"pushing from protected branch `{branch}` is blocked; switch to a feature "
-                "branch in a linked worktree."
-            )
-        if not is_linked:
-            return (
-                "pushing without an explicit feature branch from the main checkout is blocked; "
-                "work from a dedicated git worktree."
-            )
+    if not refspecs and info is not None and info[2] in _PROTECTED_BRANCHES:
+        return f"pushing from protected branch `{info[2]}` is blocked; switch to a feature branch."
     return None
 
 
@@ -2557,72 +2542,66 @@ _HISTORY_EXIT_FLAGS = frozenset({"--abort", "--quit"})
 
 
 def _check_history_target(sub: str, target_dir: Path) -> str | None:
-    """Apply the commit policy (linked worktree, non-protected branch) to a history command."""
+    """Apply the commit policy (non-protected branch) to a commit or history command."""
     info = _worktree_info(target_dir)
-    if info is None:
+    if info is None or info[2] not in _PROTECTED_BRANCHES:
         return None
-    _, is_linked, branch = info
+    hint = "switch to a feature branch (`git switch -c feat/<slug>`) or a git worktree."
     if sub == "commit":
-        if not is_linked:
-            return (
-                "commits must happen in a dedicated git worktree (`git worktree add "
-                "../wt-<repo>-<slug> -b feat/<slug> main`), not the main checkout."
-            )
-        if branch in _PROTECTED_BRANCHES:
-            return (
-                f"commits on branch `{branch}` are blocked; switch to a feature branch "
-                "in a linked worktree."
-            )
-        return None
-    if not is_linked:
-        return (
-            f"`git {sub}` creates commits and must run in a dedicated git worktree (`git "
-            "worktree add ../wt-<repo>-<slug> -b feat/<slug> main`), not the main checkout."
-        )
-    if branch in _PROTECTED_BRANCHES:
-        return (
-            f"`git {sub}` on branch `{branch}` is blocked; switch to a feature branch in a "
-            "linked worktree."
-        )
-    return None
+        return f"commits on branch `{info[2]}` are blocked; {hint}"
+    return f"`git {sub}` on branch `{info[2]}` is blocked; {hint}"
+
+
+def _switches_to_protected(sub: str, rest: Sequence[str]) -> bool:
+    """True when `git switch`/`git checkout` may leave HEAD on main/master (fail closed)."""
+    if sub not in ("switch", "checkout"):
+        return False
+    for tok in rest:
+        if tok == "--":
+            break
+        if tok == "-" or "$" in tok or "`" in tok or _is_protected_ref(tok):
+            return True
+    return False
 
 
 def git_workflow(event: Event, root: Path = REPO_ROOT) -> str | None:
-    """Guard 8: enforce linked git worktree isolation and protect main/master branches."""
+    """Guard 8: protect main/master in the main checkout and in linked worktrees (ADR-0039)."""
     if event.kind == "write":
         for path in event.paths:
             resolved = _resolved_str(path, event.cwd, root)
             info = _worktree_info(Path(resolved))
-            if info is None:
-                continue
-            _, is_linked, branch = info
-            if not is_linked:
+            if info is not None and info[2] in _PROTECTED_BRANCHES:
                 return (
-                    "edits must happen in a dedicated git worktree (`git worktree add "
-                    "../wt-<repo>-<slug> -b feat/<slug> main`); see skill git-worktree-flow."
-                )
-            if branch in _PROTECTED_BRANCHES:
-                return (
-                    f"edits on branch `{branch}` are blocked; switch to a feature branch in "
-                    "a linked worktree."
+                    f"edits on branch `{info[2]}` are blocked; switch to a feature branch "
+                    "(`git switch -c feat/<slug>`) or a git worktree; see skill "
+                    "git-worktree-flow."
                 )
     if event.kind == "shell" and event.command:
         segments = _parse_commands(event.command)
         seg_cwds = _segment_cwds(segments, event.cwd or str(root))
+        switched = False
         for seg, seg_cwd in zip(segments, seg_cwds, strict=True):
             verb, args = _command_verb(seg.tokens)
             if verb not in ("git", "git.exe"):
                 continue
             sub, rest, git_cwd = _git_command(args, seg_cwd or _UNRESOLVED_CWD, root)
+            if _switches_to_protected(sub, rest):
+                switched = True
+                continue
             if sub in _HISTORY_SUBCOMMANDS and rest and set(rest) <= _HISTORY_EXIT_FLAGS:
                 continue
+            if switched and (sub in ("commit", "push") or sub in _HISTORY_SUBCOMMANDS):
+                return (
+                    f"`git {sub}` after switching to a protected or unresolved branch in the "
+                    "same command line is blocked; commit and push from a feature branch."
+                )
             if (sub in ("commit", "push") or sub in _HISTORY_SUBCOMMANDS) and git_cwd.startswith(
                 _UNRESOLVED_CWD
             ):
                 return (
                     f"cannot resolve the directory of `git {sub}` statically (an earlier `cd` "
                     "uses a variable, subshell, `~`, `-`, or runs inside a group, pipeline or "
-                    "background job); run it from the worktree or with an absolute `git -C`."
+                    "background job); run it from the checkout or with an absolute `git -C`."
                 )
             target_dir = Path(_normalize_input_path(git_cwd))
             if sub == "commit" or sub in _HISTORY_SUBCOMMANDS:
