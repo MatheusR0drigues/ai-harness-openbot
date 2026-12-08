@@ -100,8 +100,8 @@ def iter_python_files(root: Path, paths: Iterable[Path] | None = None) -> list[P
             if resolved.is_file() and resolved.suffix == ".py":
                 collected.append(resolved)
             elif resolved.is_dir():
-                for child in sorted(resolved.rglob("*.py")):
-                    if not _is_ignored(child, root_resolved):
+                for child in sorted(check_secrets.iter_repo_files(resolved)):
+                    if child.suffix == ".py" and not _is_ignored(child, root_resolved):
                         collected.append(child)
         return collected
     return [

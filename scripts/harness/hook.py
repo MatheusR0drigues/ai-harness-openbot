@@ -119,14 +119,91 @@ def handle_pre(
     return Response(0)
 
 
-def fast_verify() -> tuple[bool, str]:
+def _git_path(directory: Path, flag: str) -> Path | None:
+    """Resolve a git path query (`--show-toplevel` or `--git-common-dir`) for `directory`."""
     try:
-        cfg = config.load()
+        # Bandit B603, B607: fixed git argv list without shell.
+        completed = subprocess.run(  # nosec B603 B607
+            [
+                "git",
+                "-c",
+                "core.fsmonitor=false",
+                "-C",
+                str(directory),
+                "rev-parse",
+                flag,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if completed.returncode != 0:
+        return None
+    raw = completed.stdout.strip()
+    if not raw:
+        return None
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        candidate = directory / candidate
+    try:
+        return candidate.resolve()
+    except OSError:
+        return None
+
+
+def resolve_stop_root(cwd: str, repo_root: Path = REPO_ROOT) -> Path:
+    """Return the session's git worktree root when it shares `--git-common-dir` with `repo_root`.
+
+    Prevents running `fast_verify` against an unrelated repository when `cwd` points outside
+    the repository (ASI03).
+    """
+    if not cwd:
+        return repo_root
+    cwd_path = Path(cwd)
+    if not cwd_path.is_dir():
+        return repo_root
+    toplevel = _git_path(cwd_path, "--show-toplevel")
+    if toplevel is None:
+        return repo_root
+    expected_common = _git_path(repo_root, "--git-common-dir")
+    actual_common = _git_path(toplevel, "--git-common-dir")
+    if expected_common is None or actual_common is None or actual_common != expected_common:
+        return repo_root
+    return toplevel
+
+
+def fast_verify(root: Path | None = None) -> tuple[bool, str]:
+    target = REPO_ROOT if root is None else root
+    same_root = target.resolve() == REPO_ROOT.resolve()
+    config_path = None if same_root else (target / "harness.toml")
+    try:
+        cfg = config.load(config_path, harness_root=None if same_root else REPO_ROOT)
     except ConfigError as exc:
         return False, f"HARNESS CONFIG INVALID: {exc}"
     import verify
 
-    return verify.run_gates(verify.select_gates(cfg.gates, fast=True), verify.subprocess_runner)
+    selected = verify.select_gates(cfg.gates, fast=True)
+    if same_root:
+        return verify.run_gates(selected, verify.subprocess_runner)
+
+    def _worktree_runner(command: Sequence[str], timeout: int) -> verify.RunResult:
+        return verify.subprocess_runner(command, timeout, cwd=target)
+
+    return verify.run_gates(
+        selected,
+        _worktree_runner,
+        root=target,
+        harness_root=REPO_ROOT,
+        config_path=config_path,
+    )
+
+
+_DEFAULT_FAST_VERIFY = fast_verify
 
 
 def _counter_file(state_dir: Path, session: str) -> Path:
@@ -165,6 +242,9 @@ def default_tamper_notice(root: Path | None = None) -> str | None:
         return check_tamper.notice(target)
     except Exception as exc:
         return f"Harness: the tamper baseline check failed ({type(exc).__name__}: {exc})."
+
+
+_DEFAULT_TAMPER_NOTICE = default_tamper_notice
 
 
 def default_has_changes(root: Path | None = None) -> bool:
@@ -343,12 +423,29 @@ def run(
     if event.event == "stop":
         effective_has_changes = has_changes_fn
         if has_changes_fn is default_has_changes and event.cwd and Path(event.cwd).is_dir():
-            stop_root = Path(event.cwd)
+            changes_root = Path(event.cwd)
 
             def effective_has_changes() -> bool:
-                return default_has_changes(stop_root)
+                return default_has_changes(changes_root)
 
-        return handle_stop(event, verify_fn, state_dir, tamper_fn, effective_has_changes)
+        effective_verify = verify_fn
+        effective_tamper = tamper_fn
+        if verify_fn is _DEFAULT_FAST_VERIFY or tamper_fn is _DEFAULT_TAMPER_NOTICE:
+            stop_root = resolve_stop_root(event.cwd, REPO_ROOT)
+            if stop_root.resolve() != REPO_ROOT.resolve():
+                if verify_fn is _DEFAULT_FAST_VERIFY:
+
+                    def effective_verify() -> tuple[bool, str]:
+                        return fast_verify(stop_root)
+
+                if tamper_fn is _DEFAULT_TAMPER_NOTICE:
+
+                    def effective_tamper() -> str | None:
+                        return default_tamper_notice(stop_root)
+
+        return handle_stop(
+            event, effective_verify, state_dir, effective_tamper, effective_has_changes
+        )
     if event.event in ("pre-invocation", "post-invocation"):
         return handle_invocation(event)
     return handle_session_start(event, notice_fn)

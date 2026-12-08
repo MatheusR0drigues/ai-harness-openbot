@@ -328,10 +328,13 @@ def is_included(rel: str, include: Sequence[str]) -> bool:
 
 def _walk(folder: Path) -> Iterator[Path]:
     for dirpath, dirnames, filenames in os.walk(folder):
-        dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS)
+        base = Path(dirpath)
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in EXCLUDED_DIRS and not (base / d / ".git").exists()
+        )
         for name in sorted(filenames):
             if name.endswith(EXTENSIONS):
-                yield Path(dirpath) / name
+                yield base / name
 
 
 def candidate_files(

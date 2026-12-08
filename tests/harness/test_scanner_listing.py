@@ -264,3 +264,17 @@ def test_explicit_ignored_path_is_scanned(
 
     assert code == 1
     assert scanner.finding.format(rel=ignored) in scanner.reported(captured.out, captured.err)
+
+
+def test_iter_repo_files_prunes_claude_worktrees_and_nested_git(tmp_path: Path) -> None:
+    write(tmp_path, "src/app.py", "x = 1\n")
+    write(tmp_path, ".claude/rules/rule.md", "# rule\n")
+    write(tmp_path, ".claude/worktrees/wt1/src/app.py", "x = 2\n")
+    write(tmp_path, "nested_wt/.git", "gitdir: ../.git/worktrees/nested_wt\n")
+    write(tmp_path, "nested_wt/secret.py", "x = 3\n")
+    (tmp_path / "nested_repo" / ".git").mkdir(parents=True)
+    write(tmp_path, "nested_repo/code.py", "x = 4\n")
+
+    found = {p.relative_to(tmp_path).as_posix() for p in check_secrets.iter_repo_files(tmp_path)}
+
+    assert found == {"src/app.py", ".claude/rules/rule.md"}

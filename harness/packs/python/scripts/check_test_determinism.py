@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import ast
 import fnmatch
+import os
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -157,11 +158,16 @@ def _relative(path: Path, root: Path) -> str:
 def iter_python_files(target: Path) -> list[Path]:
     if target.is_file():
         return [target] if target.suffix == ".py" else []
-    return sorted(
-        path
-        for path in target.rglob("*.py")
-        if not any(part in EXCLUDED_DIRS for part in path.relative_to(target).parts[:-1])
-    )
+    collected: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(target):
+        base = Path(dirpath)
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in EXCLUDED_DIRS and not (base / d / ".git").exists()
+        )
+        for name in sorted(filenames):
+            if name.endswith(".py"):
+                collected.append(base / name)
+    return collected
 
 
 def check_paths(

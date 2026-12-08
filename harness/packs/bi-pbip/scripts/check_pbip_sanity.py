@@ -129,7 +129,7 @@ def iter_target_files(root: Path, paths: Iterable[Path] | None = None) -> list[P
                 if resolved.suffix == ".tmdl" or _is_report_json(resolved):
                     candidates.append(resolved)
             elif resolved.is_dir():
-                for child in sorted(resolved.rglob("*")):
+                for child in sorted(check_secrets.iter_repo_files(resolved)):
                     if (
                         child.is_file()
                         and not _is_ignored(child, root_resolved)

@@ -489,3 +489,18 @@ def test_main_external_repo_root_and_config_runs_without_local_harness(
     assert code == 0
     assert f"{verify.SUCCESS_BANNER} (py-check)" in out
     assert runner.ran == ["print(1)"]
+
+
+def test_has_matching_file_prunes_claude_worktrees_and_nested_git(tmp_path: Path) -> None:
+    wt = tmp_path / ".claude" / "worktrees" / "wt1"
+    wt.mkdir(parents=True)
+    (wt / "main.tf").write_text("", encoding="utf-8")
+
+    nested = tmp_path / "subrepo"
+    (nested / ".git").mkdir(parents=True)
+    (nested / "infra.tf").write_text("", encoding="utf-8")
+
+    assert verify.has_matching_file(tmp_path, "**/*.tf") is False
+
+    (tmp_path / "real.tf").write_text("", encoding="utf-8")
+    assert verify.has_matching_file(tmp_path, "**/*.tf") is True

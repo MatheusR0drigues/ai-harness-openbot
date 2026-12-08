@@ -447,11 +447,21 @@ def is_excluded(rel: str, name: str, exempt: Sequence[str]) -> bool:
     return any(rel == prefix.rstrip("/") or rel.startswith(prefix) for prefix in exempt)
 
 
+def should_prune_dir(parent: Path, name: str) -> bool:
+    """Skip excluded caches, `.claude/worktrees`, and nested git repos/worktrees."""
+    if name in EXCLUDED_DIRS:
+        return True
+    if name == "worktrees" and parent.name == ".claude":
+        return True
+    return (parent / name / ".git").exists()
+
+
 def iter_repo_files(root: Path) -> Iterator[Path]:
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in EXCLUDED_DIRS]
+        base = Path(dirpath)
+        dirnames[:] = [d for d in dirnames if not should_prune_dir(base, d)]
         for name in filenames:
-            yield Path(dirpath) / name
+            yield base / name
 
 
 def is_binary(path: Path, head: bytes) -> bool:

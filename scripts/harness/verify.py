@@ -139,8 +139,8 @@ def has_matching_file(root: Path, pattern: str) -> bool:
     """True when a file under `root` (excluded dirs pruned) matches `pattern` (POSIX relative)."""
     variants = glob_variants(pattern)
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in check_secrets.EXCLUDED_DIRS]
         base = Path(dirpath)
+        dirnames[:] = [d for d in dirnames if not check_secrets.should_prune_dir(base, d)]
         for name in filenames:
             rel = (base / name).relative_to(root).as_posix()
             if any(fnmatch.fnmatchcase(rel, variant) for variant in variants):

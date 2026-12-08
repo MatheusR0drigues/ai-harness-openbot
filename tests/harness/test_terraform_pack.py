@@ -726,3 +726,20 @@ def test_sanity_ignores_targets_resolving_outside_root(
     assert sanity._iter_tf_files(root) == []
     assert sanity.main(["--root", str(root), "link.tf"]) == 0
     assert "TERRAFORM SANITY CHECK PASSED" in capsys.readouterr().out
+
+
+def test_sanity_ignores_nested_git_worktrees_and_repos(tmp_path: Path) -> None:
+    sanity = _load_sanity()
+    wt = tmp_path / "nested_wt"
+    wt.mkdir(parents=True)
+    (wt / ".git").write_text("gitdir: ../.git/worktrees/nested_wt\n", encoding="utf-8")
+    (wt / "bad.tf").write_text(
+        'resource "random_password" "leak" { length = 16 }\n', encoding="utf-8"
+    )
+    nested = tmp_path / "subrepo"
+    (nested / ".git").mkdir(parents=True)
+    (nested / "bad2.tf").write_text(
+        'resource "random_password" "leak" { length = 16 }\n', encoding="utf-8"
+    )
+
+    assert sanity.scan_root(tmp_path) == []

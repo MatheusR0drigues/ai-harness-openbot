@@ -78,7 +78,7 @@ def check(cfg: HarnessConfig, guard_names: Sequence[str]) -> list[str]:
 def count_markers(root: Path, exempt: Sequence[str] = ()) -> dict[str, int]:
     """How many exception markers each file carries, so silent weakening is visible."""
     counts: dict[str, int] = {}
-    for path in check_secrets.iter_repo_files(root):
+    for path in check_secrets.expand_targets([], root):
         rel = check_secrets.relative(path, root)
         if not path.is_file() or check_secrets.is_excluded(rel, path.name, exempt):
             continue

@@ -236,6 +236,19 @@ def test_determinism_missing_paths(tmp_path: Path) -> None:
     assert check_test_determinism.main(["tests/missing"], tmp_path) == 2
 
 
+def test_determinism_ignores_nested_git_worktrees_and_repos(tmp_path: Path) -> None:
+    write(tmp_path / "tests" / "test_clean.py", DETERMINISTIC)
+    nested_repo = tmp_path / "tests" / "subrepo"
+    (nested_repo / ".git").mkdir(parents=True)
+    write(nested_repo / "test_bad.py", NON_DETERMINISTIC)
+    nested_wt = tmp_path / "tests" / "nested_wt"
+    nested_wt.mkdir(parents=True)
+    (nested_wt / ".git").write_text("gitdir: ../.git/worktrees/nested_wt\n", encoding="utf-8")
+    write(nested_wt / "test_bad2.py", NON_DETERMINISTIC)
+
+    assert check_test_determinism.main([], tmp_path) == 0
+
+
 # verificar_comentarios
 
 DIRTY = '''\

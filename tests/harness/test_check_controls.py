@@ -216,3 +216,17 @@ def test_main_lists_every_active_safe_value_pattern(
 
     assert code == 0
     assert "  safe value pattern [secrets]: databricks_[a-z0-9_]+" in capsys.readouterr().out
+
+
+def test_count_markers_ignores_claude_worktrees_and_nested_git(tmp_path: Path) -> None:
+    secret, _, _ = check_controls.MARKERS
+    (tmp_path / "src.py").write_text(f"x = 1  # {secret}\n", encoding="utf-8")
+    wt = tmp_path / ".claude" / "worktrees" / "wt1"
+    wt.mkdir(parents=True)
+    (wt / "dup.py").write_text(f"x = 1  # {secret}\n", encoding="utf-8")
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    (nested / ".git").write_text("gitdir: ../.git/worktrees/nested\n", encoding="utf-8")
+    (nested / "other.py").write_text(f"x = 1  # {secret}\n", encoding="utf-8")
+
+    assert check_controls.count_markers(tmp_path) == {"src.py": 1}

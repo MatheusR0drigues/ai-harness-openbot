@@ -259,8 +259,12 @@ def _iter_tf_files(root: Path, *, boundary: Path | None = None) -> list[Path]:
     boundary_resolved = boundary.resolve() if boundary is not None else root_resolved
     files: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(root_resolved):
-        dirnames[:] = sorted(name for name in dirnames if name not in IGNORE_DIRS)
         current_dir = Path(dirpath)
+        dirnames[:] = sorted(
+            name
+            for name in dirnames
+            if name not in IGNORE_DIRS and not (current_dir / name / ".git").exists()
+        )
         for filename in sorted(filenames):
             if not filename.endswith(".tf"):
                 continue

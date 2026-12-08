@@ -2,8 +2,8 @@
   "files": {
     "harness/core.toml": "9e7581ea14e12ebf8e69ae72b8895a4be1c590d9584ea5c14d56adb3d96cbf96",
     "scripts/harness/check_code_risks.py": "2b333f341ed4422c5ae7f14dcadcae35ff4e73368226c51d30bb72ebda3e54d8",
-    "scripts/harness/check_controls.py": "f8435998f4c663be85213b0c3c6a0ec6702f7858c796323f233e05defc27f420",
-    "scripts/harness/check_secrets.py": "8f5f2191210c654c2b2c022eb174e2639f708f46ffff67ff92068d438971768b",
+    "scripts/harness/check_controls.py": "508e418fbb3ba5ff31d633bee97291233c041dda5d1b4b6009afe4062aa98d68",
+    "scripts/harness/check_secrets.py": "7c4b2250c062b02e4892380f675fa2f7554d2679165cca6c2ab4fb65dc5b7463",
     "scripts/harness/check_structure.py": "00c61b1fecf7e8ea489fbc4324987c88ed77206a1730b74ba2d9b06d9a89ff96",
     "scripts/harness/check_tamper.py": "def923ddb1729cb211d2b881d447b05b25fce59f11bdb07d2c82968280176791",
     "scripts/harness/check_untrusted.py": "e9271830762b622045cb289d3f3941489a499abdc002106fa2fe665f3ac3ac1a",
@@ -13,11 +13,11 @@
     "scripts/harness/dialect.py": "810a026836ee4677eb742e7bf63ac86f2d0abbc3489a88288f8681d73fd067b7",
     "scripts/harness/doctor.py": "8e8108aee8c3cdaf398a9e4dc30ce3f2a737c880ec887b83c943edd91cbf7029",
     "scripts/harness/guards.py": "abebcb6ceb8fa8278f1f9e86d19925f6ada48c67165b11a67b3aca1728079500",
-    "scripts/harness/hook.py": "49dd0b3897f76a70a52bb8a0da8d36aeb3c031a8c96589ae8ec9275877f69dae",
+    "scripts/harness/hook.py": "a1f96e16e6e7a0d1cabb07629a4bc435c23f7a53cd725ab15ac0b20dc62a11f7",
     "scripts/harness/init.py": "2790bae0f8b76d06032b8d7ad63c3a59f33b510ce0841573c4a31248766f63fa",
     "scripts/harness/payload.py": "14b847a6ace12d4be9f7c2d85331f6bfd3c2e94f95e9e26d76228664706a9b96",
     "scripts/harness/validate_spec.py": "a5ea554af8575e3e3ead7132620b23d846069465f9bbeabcbb7f2ca2884b33fa",
-    "scripts/harness/verify.py": "82aecbc0f6515a3736440a6ece3846acd54660151c942c4bf0d83e770f784bba"
+    "scripts/harness/verify.py": "efb55b2cdfd514d9bea2c2223b8691bb43ff510aa524d7533cfd7ffee07b8f01"
   },
   "version": 2
 }
