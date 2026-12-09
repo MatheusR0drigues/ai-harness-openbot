@@ -611,6 +611,7 @@ def test_new_packs_ai_engineering_and_github() -> None:
             "terraform",
             "ai-engineering",
             "github",
+            "chatbot-agents",
         }
     )
     expected_core_agents = frozenset(
@@ -625,11 +626,21 @@ def test_new_packs_ai_engineering_and_github() -> None:
 
     ai_pack = config.load_pack(config.REPO_ROOT, "ai-engineering")
     github_pack = config.load_pack(config.REPO_ROOT, "github")
+    chatbot_pack = config.load_pack(config.REPO_ROOT, "chatbot-agents")
 
     assert ai_pack.agents == ("claude-architect",)
     assert ai_pack.skills == ("mcp-governance", "secure-rag-design", "create-specialist")
     assert github_pack.agents == ("github-architect",)
     assert github_pack.skills == ("pipeline-ci-cd",)
+    assert chatbot_pack.rules == ("rules/chatbot-agents.md",)
+    assert chatbot_pack.skills == (
+        "chatbot-context-memory",
+        "chatbot-agent-loop",
+        "chatbot-protocols-hitl",
+        "chatbot-evals-llmops",
+        "mcp-governance",
+        "secure-rag-design",
+    )
 
 
 def test_safe_value_patterns_are_compiled(tmp_path: Path) -> None:

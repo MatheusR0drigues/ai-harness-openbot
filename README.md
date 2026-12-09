@@ -24,7 +24,7 @@ O `ai-harness` transforma qualquer repositório em um ambiente seguro e verific�
 | Superfície | Origem no repo | Onde atua | O que entrega |
 | :--- | :--- | :--- | :--- |
 | **Kit Local (standalone)** | `scripts/harness/` + `harness/` + `plugin/` | Cada repositório alvo, via `cli.py init` | Core Bundle e packs em `<alvo>/.agents/`, gate de CI em `.github/workflows/harness-verify.yml`, motor DAG (`dag_runner.py`), baseline `harness/core.toml`, `check_tamper.py` + `harness/baseline.json` e runner `verify.py`. É o modo principal. |
-| **Plugin Global (opcional)** | `plugin/` | `/data/OpenBot/Shared/ai-harness-openbot/` | Catálogo completo: regras universais, 31 skills, 10 subagentes e scripts auxiliares (`check_secrets.py`, `validate_spec.py`, `pr_via_rest_api.py`). **Não** injeta CI gate nem altera `mcp_config.json`. |
+| **Plugin Global (opcional)** | `plugin/` | `/data/OpenBot/Shared/ai-harness-openbot/` | Catálogo completo: regras universais, 35 skills, 10 subagentes e scripts auxiliares (`check_secrets.py`, `validate_spec.py`, `pr_via_rest_api.py`). **Não** injeta CI gate nem altera `mcp_config.json`. |
 
 O `plugin/` é a fonte única do conteúdo: `init` copia dele apenas o Core Bundle e o que os packs escolhidos declaram, mantendo cada projeto enxuto. Não há sincronização automática entre repositórios por CI ou GitHub App; atualizar o kit é sempre uma reexecução explícita de `cli.py init --force`.
 
@@ -44,12 +44,12 @@ As camadas de contexto da [ADR-0016](docs/adr/0016-repository-context-profiles.m
 
 | Caminho | Finalidade |
 | :--- | :--- |
-| `plugin/` | Catálogo distribuível: `plugin/plugin.json`, `plugin/rules/`, `plugin/skills/` (31), `plugin/agents/` (10) e `plugin/scripts/`. |
+| `plugin/` | Catálogo distribuível: `plugin/plugin.json`, `plugin/rules/`, `plugin/skills/` (35), `plugin/agents/` (10) e `plugin/scripts/`. |
 | `scripts/harness/` | Runtime `stdlib-only`: CLI, dispatcher de hooks (`hook.py`), guardas (`guards.py`), scanners, `verify.py`, `doctor.py`, `check_tamper.py` e `init.py`. |
 | `harness/core.toml` | Baseline obrigatório com `required_gates` e `required_guards`, mesclado antes do `harness.toml` de cada projeto ([ADR-0011](docs/adr/0011-split-core-and-project-config.md)). |
 | `harness/baseline.json` | Hashes SHA-256 (LF) dos arquivos protegidos do kit para detecção de adulteração ([ADR-0014](docs/adr/0014-tamper-detection-baseline.md)). |
 | `harness/templates/` | Sementes `project-owned` usadas pelo `init.py` (`AGENTS.md`, `harness.toml`, `harness-verify.yml`, `product.md`, `tech.md`, `structure.md`, `anti-patterns.md`, `links.txt`). |
-| `harness/packs/` | 9 packs opt-in por stack: `python`, `node`, `web-ui`, `research-guard`, `data-engineering`, `bi-pbip`, `terraform`, `ai-engineering` e `github`. |
+| `harness/packs/` | 10 packs opt-in por stack: `python`, `node`, `web-ui`, `research-guard`, `data-engineering`, `bi-pbip`, `terraform`, `ai-engineering`, `github` e `chatbot-agents`. |
 | `harness.toml` | Configuração deste repositório: gates do grupo `harness` e escopo dos scanners locais. |
 | `workflows/spec_dag_runner.py` | Entrypoint `run_workflow` para execução DAG Nível 2 (`specs/<feature>/tasks.md`) com SQLite compartilhado. |
 | `docs/` | Decisões arquiteturais (`docs/adr/`), [guia de setup](docs/agent-setup.md), [princípios](docs/harness-principles.md) e [modelo de ameaças](docs/llm-threat-model.md). |
@@ -136,6 +136,7 @@ uv sync
 | `terraform` | `terraform.md` | `terraform-iac`, `entra-fabric-oidc` + `azure-architect` | `terraform-sanity` (análise estática `.tf`) e guardrails declarativos contra comandos mutantes e leitura de `.tfstate`/`.tfvars`, sem hook local. |
 | `ai-engineering` | — | `mcp-governance`, `secure-rag-design`, `create-specialist` + `claude-architect` | Sem gates; governança MCP e RAG seguro. |
 | `github` | — | `pipeline-ci-cd` + `github-architect` | Sem gates; CI/CD com OIDC e Actions fixadas por SHA. |
+| `chatbot-agents` | `chatbot-agents.md` | `chatbot-context-memory`, `chatbot-agent-loop`, `chatbot-protocols-hitl`, `chatbot-evals-llmops`, `mcp-governance`, `secure-rag-design` | Sem gates; *context engineering*, loop durável, MCP/AG-UI, CaMeL e `pass^k`. |
 
 ---
 

@@ -22,6 +22,7 @@ PACKS = (
     "terraform",
     "ai-engineering",
     "github",
+    "chatbot-agents",
 )
 PACKS_DIR = config.REPO_ROOT / "harness" / "packs"
 MAX_RULE_BYTES = 24_000
@@ -46,6 +47,7 @@ EXPECTED_GATES = {
     "terraform": ("terraform-sanity",),
     "ai-engineering": (),
     "github": (),
+    "chatbot-agents": (),
 }
 FAST_GATES = {
     "py-format",

@@ -1,0 +1,12 @@
+[pack]
+name = "chatbot-agents"
+description = "Arquitetura de agentes para chatbots em producao: context engineering, memoria em camadas, loop duravel, protocolos MCP/AG-UI, seguranca CaMeL e evals pass^k."
+rules = ["rules/chatbot-agents.md"]
+skills = [
+  "chatbot-context-memory",
+  "chatbot-agent-loop",
+  "chatbot-protocols-hitl",
+  "chatbot-evals-llmops",
+  "mcp-governance",
+  "secure-rag-design",
+]

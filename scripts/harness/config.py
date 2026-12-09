@@ -30,6 +30,7 @@ SUPPORTED_PACKS = frozenset(
         "terraform",
         "ai-engineering",
         "github",
+        "chatbot-agents",
     }
 )
 CORE_AGENT_NAMES = frozenset(

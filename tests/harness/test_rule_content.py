@@ -120,6 +120,10 @@ SKILLS = (
     "git-worktree-flow",
     "terraform-iac",
     "entra-fabric-oidc",
+    "chatbot-context-memory",
+    "chatbot-agent-loop",
+    "chatbot-protocols-hitl",
+    "chatbot-evals-llmops",
 )
 SUBAGENTS = (
     "researcher",

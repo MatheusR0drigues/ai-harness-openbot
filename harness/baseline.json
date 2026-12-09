@@ -8,7 +8,7 @@
     "scripts/harness/check_tamper.py": "def923ddb1729cb211d2b881d447b05b25fce59f11bdb07d2c82968280176791",
     "scripts/harness/check_untrusted.py": "e9271830762b622045cb289d3f3941489a499abdc002106fa2fe665f3ac3ac1a",
     "scripts/harness/cli.py": "084aa920a0ee91d5a261a7c12a4008674819eebbf6bc4f985633c4cfe282c0a9",
-    "scripts/harness/config.py": "52450373fa9331420c4abee9273441f1a4f315c2e95f0adfec925b6778aadd9c",
+    "scripts/harness/config.py": "58cd66e71bc335be3d0a0c29f8d7fd7b0c806f7605a210afd80232e814f31188",
     "scripts/harness/dag_runner.py": "a2c0c750bf5a0ca81599db1b5671ede3134454ceede929779de6cf9528a544ae",
     "scripts/harness/dialect.py": "810a026836ee4677eb742e7bf63ac86f2d0abbc3489a88288f8681d73fd067b7",
     "scripts/harness/doctor.py": "8e8108aee8c3cdaf398a9e4dc30ce3f2a737c880ec887b83c943edd91cbf7029",
