@@ -45,10 +45,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+import catalog
 import check_tamper
 import config
 import dialect
-from config import ConfigError, Pack
+from config import Catalog, ConfigError, Pack
 
 SOURCE_ROOT = config.REPO_ROOT
 TEMPLATES = Path("harness") / "templates"
@@ -61,11 +62,7 @@ CORE_SKILLS = (
     "review",
     "fix-bug",
     "write-tests",
-    "verify-app",
-    "harness-setup",
     "git-worktree-flow",
-    "repo-map",
-    "pr-impact-analysis",
 )
 HOOKS_TEMPLATE = "hooks.antigravity.json"
 HARNESS_TEMPLATE = "harness.toml"
@@ -87,10 +84,11 @@ SKIPPED_SUFFIXES = frozenset({".pyc", ".pyo"})
 PROJECT_NAME_PLACEHOLDER = re.compile(r'(?m)^name = "projeto-sem-nome"$')
 PACKS_PLACEHOLDER = re.compile(r"(?m)^enabled = \[\]$")
 USAGE = (
-    "usage: cli.py init [--target PATH] "
-    "[--packs python,node,web-ui,research-guard,data-engineering,bi-pbip,"
-    "terraform,ai-engineering,github] "
-    "[--dry-run] [--force]"
+    "usage: cli.py init [--target PATH] [--profile 1|2|3] "
+    "[--packs python,node,web-ui,web-bff,research-guard,data-engineering,data-contracts,"
+    "bi-pbip,terraform,azure-cloud,ai-engineering,github,chatbot-agents] "
+    "[--skills CSV] [--exclude-skills CSV] [--sync-config] "
+    "[--catalog | --recommend] [--json] [--dry-run] [--force]"
 )
 WRITE_STATUSES = frozenset({"create", "overwrite", "merge"})
 REPORT_STATUSES = ("create", "overwrite", "unchanged", "kept", "conflict", "merge", "skipped")
@@ -106,6 +104,16 @@ class Options:
     packs: tuple[str, ...] = ()
     dry_run: bool = False
     force: bool = False
+    profile: int | None = None
+    skills: tuple[str, ...] = ()
+    exclude_skills: tuple[str, ...] = ()
+    sync_config: bool = False
+    show_catalog: bool = False
+    recommend: bool = False
+    as_json: bool = False
+    packs_explicit: bool = False
+    profile_explicit: bool = False
+    skills_explicit: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,16 +123,40 @@ class Action:
     data: bytes
 
 
+@dataclass(frozen=True, slots=True)
+class _ResolvedSelection:
+    profile: int | None
+    packs: tuple[str, ...]
+    loaded_packs: tuple[Pack, ...]
+    config_skills: tuple[str, ...]
+    extra_skills: tuple[str, ...]
+    exclude_set: frozenset[str]
+
+
+def _parse_skill_csv(value: str, flag: str) -> tuple[str, ...]:
+    names = [name.strip() for name in value.split(",") if name.strip()]
+    if not names:
+        raise InitError(f"{flag} needs at least one skill identifier")
+    for name in names:
+        if config.PACK_ITEM_RE.fullmatch(name) is None:
+            raise InitError(f"{flag}: invalid skill identifier `{name}` (expected kebab-case)")
+    return tuple(dict.fromkeys(names))
+
+
 def parse_args(argv: Sequence[str], cwd: Path) -> Options:
     """Manual parsing on purpose: usage errors must exit 1, not argparse's 2."""
     target = cwd
     packs: tuple[str, ...] = ()
-    dry_run = force = False
+    dry_run = force = sync_config = show_catalog = recommend = as_json = False
+    packs_explicit = profile_explicit = skills_explicit = False
+    profile: int | None = None
+    skills: tuple[str, ...] = ()
+    exclude_skills: tuple[str, ...] = ()
     args = list(argv)
     index = 0
     while index < len(args):
         arg = args[index]
-        if arg in ("--target", "--packs"):
+        if arg in ("--target", "--packs", "--profile", "--skills", "--exclude-skills"):
             if index + 1 >= len(args) or args[index + 1].startswith("--"):
                 raise InitError(f"{arg} needs a value")
             value = args[index + 1]
@@ -132,22 +164,72 @@ def parse_args(argv: Sequence[str], cwd: Path) -> Options:
             if arg == "--target":
                 candidate = Path(value)
                 target = candidate if candidate.is_absolute() else cwd / candidate
-            else:
+            elif arg == "--packs":
                 names = [name.strip() for name in value.split(",") if name.strip()]
-                packs = tuple(dict.fromkeys(names))
+                packs = () if names == ["none"] else tuple(dict.fromkeys(names))
+                packs_explicit = True
+            elif arg == "--profile":
+                if value not in ("1", "2", "3"):
+                    raise InitError(f"--profile must be 1, 2 or 3; got `{value}`")
+                profile = int(value)
+                profile_explicit = True
+            elif arg == "--skills":
+                skills = () if value.strip() == "none" else _parse_skill_csv(value, "--skills")
+                skills_explicit = True
+            else:
+                exclude_skills = _parse_skill_csv(value, "--exclude-skills")
             continue
         if arg == "--dry-run":
             dry_run = True
         elif arg == "--force":
             force = True
+        elif arg == "--sync-config":
+            sync_config = True
+        elif arg == "--catalog":
+            show_catalog = True
+        elif arg == "--recommend":
+            recommend = True
+        elif arg == "--json":
+            as_json = True
         else:
             raise InitError(f"unknown argument `{arg}`")
         index += 1
+    if show_catalog and recommend:
+        raise InitError("--catalog and --recommend are mutually exclusive")
+    if (show_catalog or recommend) and (
+        force
+        or sync_config
+        or dry_run
+        or packs_explicit
+        or profile_explicit
+        or skills_explicit
+        or bool(exclude_skills)
+    ):
+        raise InitError(
+            "--catalog and --recommend cannot be combined with write or selection flags"
+        )
+    if as_json and not (show_catalog or recommend):
+        raise InitError("--json is only valid with --catalog or --recommend")
     for name in packs:
         if name not in config.SUPPORTED_PACKS:
             supported = ", ".join(sorted(config.SUPPORTED_PACKS))
             raise InitError(f"unsupported pack `{name}` (supported: {supported})")
-    return Options(target=target, packs=packs, dry_run=dry_run, force=force)
+    return Options(
+        target=target,
+        packs=packs,
+        dry_run=dry_run,
+        force=force,
+        profile=profile,
+        skills=skills,
+        exclude_skills=exclude_skills,
+        sync_config=sync_config,
+        show_catalog=show_catalog,
+        recommend=recommend,
+        as_json=as_json,
+        packs_explicit=packs_explicit,
+        profile_explicit=profile_explicit,
+        skills_explicit=skills_explicit,
+    )
 
 
 def _is_within(path: Path, parent: Path) -> bool:
@@ -228,6 +310,9 @@ def kit_files(source: Path) -> Iterator[tuple[str, bytes]]:
     for path in scripts:
         yield (KIT_SCRIPTS / path.name).as_posix(), _read_bytes(path, source)
     yield config.CORE_RELATIVE.as_posix(), _read_bytes(source / config.CORE_RELATIVE, source)
+    catalog_path = source / config.CATALOG_RELATIVE
+    if catalog_path.is_file() or catalog_path.is_symlink():
+        yield config.CATALOG_RELATIVE.as_posix(), _read_bytes(catalog_path, source)
 
     plugin_root = source / "plugin"
     _ensure_safe_source(plugin_root, source, allow_dir=True)
@@ -277,6 +362,25 @@ def pack_files(source: Path, pack: Pack) -> Iterator[tuple[str, bytes]]:
         )
 
 
+def _agent_dir() -> str:
+    return Path(PROJECT_TEMPLATES[1][0]).parts[0]
+
+
+def extra_skill_files(source: Path, skills: Sequence[str]) -> Iterator[tuple[str, bytes]]:
+    if not skills:
+        return
+    plugin_root = source / "plugin"
+    _ensure_safe_source(plugin_root, source, allow_dir=True)
+    if not plugin_root.is_dir():
+        raise InitError(f"kit source `{source.as_posix()}` has no plugin/ directory")
+    agent_dir = _agent_dir()
+    for skill in skills:
+        skill_root = plugin_root / "skills" / skill
+        for path in _tree(skill_root, root=plugin_root):
+            relative = path.relative_to(skill_root).as_posix()
+            yield f"{agent_dir}/skills/{skill}/{relative}", _read_bytes(path, plugin_root)
+
+
 def render_hooks(source: Path, packs: Sequence[Pack]) -> bytes:
     """The hooks template verbatim, plus the hooks of every pack declaring them (dialect)."""
     template = _read_bytes(source / TEMPLATES / HOOKS_TEMPLATE)
@@ -302,7 +406,18 @@ def project_name(target: Path) -> str:
     return name or "projeto"
 
 
-def render_harness_toml(source: Path, name: str, packs: Sequence[str]) -> bytes:
+def _toml_array(values: Sequence[str]) -> str:
+    return "[" + ", ".join(json.dumps(item) for item in values) + "]"
+
+
+def render_harness_toml(
+    source: Path,
+    name: str,
+    packs: Sequence[str],
+    *,
+    profile: int | None = None,
+    skills: Sequence[str] = (),
+) -> bytes:
     """Fill the project name and the enabled packs into the clean harness.toml template."""
     # A CRLF checkout hides the `$`-anchored placeholders from the regex (ADR-0021).
     text = _read_bytes(source / TEMPLATES / HARNESS_TEMPLATE).decode("utf-8-sig")
@@ -312,9 +427,14 @@ def render_harness_toml(source: Path, name: str, packs: Sequence[str]) -> bytes:
             f"{HARNESS_TEMPLATE} template lost its `name`/`enabled` placeholders; restore "
             "harness/templates/harness.toml"
         )
-    text = PROJECT_NAME_PLACEHOLDER.sub(f"name = {json.dumps(name)}", text, count=1)
-    enabled = ", ".join(json.dumps(pack) for pack in packs)
-    text = PACKS_PLACEHOLDER.sub(f"enabled = [{enabled}]", text, count=1)
+    name_block = f"name = {json.dumps(name)}"
+    if profile is not None:
+        name_block = f"{name_block}\nprofile = {profile}"
+    text = PROJECT_NAME_PLACEHOLDER.sub(name_block, text, count=1)
+    enabled_block = f"enabled = {_toml_array(packs)}"
+    if skills:
+        enabled_block = f"{enabled_block}\n\n[skills]\nenabled = {_toml_array(skills)}"
+    text = PACKS_PLACEHOLDER.sub(enabled_block, text, count=1)
     try:
         config.parse(tomllib.loads(text))
     except (tomllib.TOMLDecodeError, ConfigError) as exc:
@@ -322,20 +442,175 @@ def render_harness_toml(source: Path, name: str, packs: Sequence[str]) -> bytes:
     return text.encode("utf-8")
 
 
-def project_files(source: Path, target: Path, packs: Sequence[str]) -> Iterator[tuple[str, bytes]]:
+_SECTION_HEADER_RE = re.compile(r"^\s*\[\[?([A-Za-z0-9_.-]+)\]?\]\s*(?:#.*)?$")
+_SINGLE_SECTION_RE = re.compile(r"^\s*\[([A-Za-z0-9_.-]+)\]\s*(?:#.*)?$")
+
+
+def _section_bounds(lines: Sequence[str], section: str) -> tuple[int, int] | None:
+    start: int | None = None
+    for idx, line in enumerate(lines):
+        if start is None:
+            match = _SINGLE_SECTION_RE.match(line)
+            if match is not None and match.group(1) == section:
+                start = idx
+        elif _SECTION_HEADER_RE.match(line) is not None:
+            return start, idx
+    return (start, len(lines)) if start is not None else None
+
+
+def _value_span_end(lines: Sequence[str], start_idx: int) -> int:
+    depth = 0
+    in_string: str | None = None
+    escaped = False
+    for idx in range(start_idx, len(lines)):
+        line = lines[idx]
+        for ch in line:
+            if in_string is not None:
+                if escaped:
+                    escaped = False
+                elif ch == "\\" and in_string == '"':
+                    escaped = True
+                elif ch == in_string:
+                    in_string = None
+            elif ch in ('"', "'"):
+                in_string = ch
+            elif ch == "#":
+                break
+            elif ch == "[":
+                depth += 1
+            elif ch == "]" and depth > 0:
+                depth -= 1
+        if depth <= 0 and idx >= start_idx:
+            return idx
+    return start_idx
+
+
+def _upsert_section_key(
+    lines: list[str],
+    section: str,
+    key: str,
+    assignment: str,
+    *,
+    after_section: str | None = None,
+) -> list[str]:
+    bounds = _section_bounds(lines, section)
+    key_re = re.compile(rf"^(\s*){re.escape(key)}\s*=")
+    if bounds is not None:
+        start, end = bounds
+        for idx in range(start + 1, end):
+            match = key_re.match(lines[idx])
+            if match is not None:
+                span_end = _value_span_end(lines, idx)
+                indent = match.group(1)
+                return [*lines[:idx], f"{indent}{assignment}", *lines[span_end + 1 :]]
+        insert_at = start + 1
+        if section == "project" and key == "profile":
+            name_re = re.compile(r"^\s*name\s*=")
+            for idx in range(start + 1, end):
+                if name_re.match(lines[idx]) is not None:
+                    insert_at = idx + 1
+                    break
+        else:
+            for idx in range(end - 1, start, -1):
+                stripped = lines[idx].strip()
+                if stripped and not stripped.startswith("#"):
+                    insert_at = idx + 1
+                    break
+        return [*lines[:insert_at], assignment, *lines[insert_at:]]
+
+    block = [f"[{section}]", assignment]
+    if after_section is not None:
+        anchor_bounds = _section_bounds(lines, after_section)
+        if anchor_bounds is not None:
+            anchor_start, anchor_end = anchor_bounds
+            insert_at = anchor_end
+            while insert_at > anchor_start + 1 and not lines[insert_at - 1].strip():
+                insert_at -= 1
+            return [*lines[:insert_at], "", *block, *lines[insert_at:]]
+    if section == "project":
+        return [*block, "", *lines] if lines else block
+    if lines and lines[-1].strip():
+        return [*lines, "", *block]
+    return [*lines, *block]
+
+
+def sync_harness_toml(
+    existing_bytes: bytes,
+    *,
+    profile: int | None,
+    packs: Sequence[str],
+    skills: Sequence[str],
+) -> bytes:
+    """Update [project].profile, [packs].enabled and [skills].enabled preserving comments."""
+    raw_text = existing_bytes.decode("utf-8-sig")
+    newline = "\r\n" if "\r\n" in raw_text else "\n"
+    normalized = raw_text.replace("\r\n", "\n")
+    trailing_newline = normalized.endswith("\n")
+    lines = normalized.splitlines()
+
+    if profile is not None:
+        lines = _upsert_section_key(lines, "project", "profile", f"profile = {profile}")
+    lines = _upsert_section_key(
+        lines,
+        "packs",
+        "enabled",
+        f"enabled = {_toml_array(packs)}",
+        after_section="project",
+    )
+    if skills or _section_bounds(lines, "skills") is not None:
+        lines = _upsert_section_key(
+            lines,
+            "skills",
+            "enabled",
+            f"enabled = {_toml_array(skills)}",
+            after_section="packs",
+        )
+
+    updated = "\n".join(lines)
+    if trailing_newline or updated:
+        updated += "\n"
+    try:
+        config.parse(tomllib.loads(updated))
+    except (tomllib.TOMLDecodeError, ConfigError) as exc:
+        raise InitError(f"synced harness.toml is invalid ({exc})") from exc
+    if newline != "\n":
+        updated = updated.replace("\n", newline)
+    return updated.encode("utf-8")
+
+
+def project_files(
+    source: Path,
+    target: Path,
+    packs: Sequence[str],
+    *,
+    profile: int | None = None,
+    skills: Sequence[str] = (),
+) -> Iterator[tuple[str, bytes]]:
     for destination, template in PROJECT_TEMPLATES:
         yield destination, _read_bytes(source / TEMPLATES / template)
     for pack in packs:
         for destination, template in PACK_PROJECT_TEMPLATES.get(pack, ()):
             yield destination, _read_bytes(source / TEMPLATES / template)
-    yield "harness.toml", render_harness_toml(source, project_name(target), packs)
+    yield (
+        "harness.toml",
+        render_harness_toml(source, project_name(target), packs, profile=profile, skills=skills),
+    )
     yield ADR_TEMPLATE, _read_bytes(source / ADR_TEMPLATE)
+
+
+def _safe_target_harness_toml(target: Path) -> Path | None:
+    path = target / "harness.toml"
+    if path.is_symlink() or os.path.islink(path):
+        raise InitError("`harness.toml` is a symlink; refusing to read")
+    if not _is_within(path.resolve(), target.resolve()):
+        raise InitError("`harness.toml` resolves outside the target; refusing to read")
+    return path if path.is_file() else None
 
 
 def skip_names(target: Path) -> frozenset[str]:
     """Rule seeds the target asks to skip: only [init] of its harness.toml is validated (D15)."""
-    path = target / "harness.toml"
-    if not path.is_file():
+    path = _safe_target_harness_toml(target)
+    if path is None:
         return frozenset()
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
@@ -398,17 +673,169 @@ def hooks_action(target: Path, rendered: bytes, force: bool) -> Action:
     return Action(relative, "merge", merged)
 
 
+def _existing_selection(target: Path) -> tuple[int | None, tuple[str, ...], tuple[str, ...]]:
+    path = _safe_target_harness_toml(target)
+    if path is None:
+        return None, (), ()
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise InitError(f"harness.toml is not valid TOML ({exc})") from exc
+    except OSError as exc:
+        raise InitError(f"harness.toml cannot be read ({exc})") from exc
+
+    project = data.get("project")
+    raw_profile = (
+        cast(dict[str, object], project).get("profile") if isinstance(project, dict) else None
+    )
+    existing_profile = (
+        raw_profile
+        if not isinstance(raw_profile, bool)
+        and isinstance(raw_profile, int)
+        and raw_profile in config.VALID_PROFILES
+        else None
+    )
+
+    packs_tbl = data.get("packs")
+    raw_packs = (
+        cast(dict[str, object], packs_tbl).get("enabled") if isinstance(packs_tbl, dict) else None
+    )
+    existing_packs = (
+        tuple(
+            dict.fromkeys(
+                item
+                for item in cast(list[object], raw_packs)
+                if isinstance(item, str) and item in config.SUPPORTED_PACKS
+            )
+        )
+        if isinstance(raw_packs, list)
+        else ()
+    )
+
+    skills_tbl = data.get("skills")
+    raw_skills = (
+        cast(dict[str, object], skills_tbl).get("enabled") if isinstance(skills_tbl, dict) else None
+    )
+    existing_skills = (
+        tuple(
+            dict.fromkeys(
+                item
+                for item in cast(list[object], raw_skills)
+                if isinstance(item, str) and config.PACK_ITEM_RE.fullmatch(item) is not None
+            )
+        )
+        if isinstance(raw_skills, list)
+        else ()
+    )
+    return existing_profile, existing_packs, existing_skills
+
+
+def _load_catalog_optional(source: Path, *, required: bool) -> Catalog | None:
+    catalog_path = source / config.CATALOG_RELATIVE
+    if not catalog_path.is_file():
+        if required:
+            raise InitError(f"kit source `{source.as_posix()}` has no harness/catalog.toml")
+        return None
+    try:
+        return config.load_catalog(source)
+    except ConfigError as exc:
+        raise InitError(f"kit catalog is invalid: {exc}") from exc
+
+
+def _resolve_selection(source: Path, target: Path, options: Options) -> _ResolvedSelection:
+    existing_profile, existing_packs, existing_skills = _existing_selection(target)
+    packs_explicit = options.packs_explicit or bool(options.packs)
+    profile_explicit = options.profile_explicit or options.profile is not None
+    skills_explicit = options.skills_explicit or bool(options.skills)
+
+    effective_packs = options.packs if packs_explicit else existing_packs
+    effective_profile = options.profile if profile_explicit else existing_profile
+    effective_explicit_skills = options.skills if skills_explicit else existing_skills
+
+    if effective_profile is not None and effective_profile not in config.VALID_PROFILES:
+        raise InitError(f"invalid profile `{effective_profile}` (expected 1, 2 or 3)")
+
+    loaded_packs = load_packs(source, effective_packs)
+    need_catalog = (
+        effective_profile is not None
+        or bool(effective_explicit_skills)
+        or bool(options.exclude_skills)
+    )
+    cat = _load_catalog_optional(source, required=need_catalog)
+
+    for skill in effective_explicit_skills:
+        if cat is None or skill not in cat.skills:
+            raise InitError(f"unknown skill `{skill}` (not declared in harness/catalog.toml)")
+        if cat.skills[skill].regime == "meta":
+            raise InitError(f"cannot install meta skill `{skill}`")
+
+    exclude_set = frozenset(options.exclude_skills)
+    for skill in options.exclude_skills:
+        if skill in CORE_SKILLS:
+            raise InitError(f"cannot exclude core skill `{skill}`")
+        if cat is not None:
+            if skill not in cat.skills:
+                raise InitError(
+                    f"unknown skill `{skill}` in --exclude-skills "
+                    "(not declared in harness/catalog.toml)"
+                )
+            if cat.skills[skill].regime == "meta":
+                raise InitError(f"cannot exclude meta skill `{skill}`")
+
+    profile_skills: tuple[str, ...] = ()
+    if cat is not None and effective_profile is not None and effective_profile in cat.profiles:
+        profile_skills = cat.profiles[effective_profile].skills
+
+    pack_skills = tuple(dict.fromkeys(skill for pack in loaded_packs for skill in pack.skills))
+    seeds = (*CORE_SKILLS, *profile_skills, *pack_skills, *effective_explicit_skills)
+    active_list = [skill for skill in dict.fromkeys(seeds) if skill not in exclude_set]
+    active_set = set(active_list)
+
+    idx = 0
+    while idx < len(active_list):
+        current = active_list[idx]
+        idx += 1
+        if cat is None or current not in cat.skills:
+            continue
+        for req in cat.skills[current].requires_skills:
+            if req in exclude_set:
+                raise InitError(f"cannot exclude skill `{req}` required by `{current}`")
+            if req not in active_set:
+                active_set.add(req)
+                active_list.append(req)
+
+    core_and_pack = set(CORE_SKILLS) | (set(pack_skills) - exclude_set)
+    extra_skills = tuple(skill for skill in active_list if skill not in core_and_pack)
+    config_skills = tuple(skill for skill in effective_explicit_skills if skill not in exclude_set)
+    return _ResolvedSelection(
+        profile=effective_profile,
+        packs=effective_packs,
+        loaded_packs=loaded_packs,
+        config_skills=config_skills,
+        extra_skills=extra_skills,
+        exclude_set=exclude_set,
+    )
+
+
 def plan(source: Path, options: Options) -> list[Action]:
     """Every file the projection touches, decided before anything is written."""
     target = check_target(source, options.target)
     names = skip_names(target)
     skipped = {path for path, _ in PROJECT_TEMPLATES if Path(path).stem in names}
-    packs = load_packs(source, options.packs)
+    selection = _resolve_selection(source, target, options)
+    packs = selection.loaded_packs
     entries: dict[str, tuple[bytes, bool]] = {}
     kit_map: dict[str, bytes] = {}
     raw_kit: list[tuple[str, bytes]] = [*kit_files(source)]
+    skill_prefix = f"{_agent_dir()}/skills/"
     for pack in packs:
-        raw_kit.extend(pack_files(source, pack))
+        for relative, data in pack_files(source, pack):
+            if selection.exclude_set and relative.startswith(skill_prefix):
+                parts = relative.split("/", 3)
+                if len(parts) >= 3 and parts[2] in selection.exclude_set:
+                    continue
+            raw_kit.append((relative, data))
+    raw_kit.extend(extra_skill_files(source, selection.extra_skills))
     if dialect.HOOKS_REL:
         raw_kit.append((dialect.HOOKS_REL, render_hooks(source, packs)))
     for relative, data in raw_kit:
@@ -419,11 +846,17 @@ def plan(source: Path, options: Options) -> list[Action]:
     kit_map[check_tamper.BASELINE_REL] = check_tamper.render_baseline(kit_map)
     for relative, data in kit_map.items():
         entries[relative] = (data, True)
-    for relative, data in project_files(source, target, options.packs):
+    for relative, data in project_files(
+        source,
+        target,
+        selection.packs,
+        profile=selection.profile,
+        skills=selection.config_skills,
+    ):
         if relative in entries:
             raise InitError(f"`{relative}` is both kit-owned and project-owned")
         entries[relative] = (data, False)
-    return [
+    actions = [
         Action(relative, "skipped", b"")
         if relative in skipped
         else hooks_action(target, data, options.force)
@@ -433,6 +866,20 @@ def plan(source: Path, options: Options) -> list[Action]:
         )
         for relative, (data, owned) in sorted(entries.items())
     ]
+    if options.sync_config and (target / "harness.toml").is_file():
+        current = (target / "harness.toml").read_bytes()
+        synced = sync_harness_toml(
+            current,
+            profile=selection.profile,
+            packs=selection.packs,
+            skills=selection.config_skills,
+        )
+        sync_status = "unchanged" if synced == current else "overwrite"
+        actions = [
+            Action("harness.toml", sync_status, synced) if action.path == "harness.toml" else action
+            for action in actions
+        ]
+    return actions
 
 
 def _atomic_write(path: Path, data: bytes) -> None:
@@ -454,26 +901,64 @@ def apply(target: Path, actions: Sequence[Action]) -> None:
             _atomic_write(target / action.path, action.data)
 
 
-def pack_warnings(target: Path, actions: Sequence[Action], packs: Sequence[str]) -> list[str]:
-    """A kept harness.toml is never edited, so say which requested packs it does not enable."""
+def pack_warnings(
+    target: Path,
+    actions: Sequence[Action],
+    packs: Sequence[str],
+    *,
+    profile: int | None = None,
+    skills: Sequence[str] = (),
+) -> list[str]:
+    """A kept harness.toml is never edited, so say which requested settings it does not enable."""
     kept = any(a.path == "harness.toml" and a.status == "kept" for a in actions)
-    if not kept or not packs:
+    if not kept or (not packs and profile is None and not skills):
         return []
     try:
         data = tomllib.loads((target / "harness.toml").read_text(encoding="utf-8-sig"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         return [f"WARNING: the existing harness.toml could not be read ({exc})"]
-    table = data.get("packs")
-    raw_enabled = cast(dict[str, object], table).get("enabled") if isinstance(table, dict) else None
-    items = cast(list[object], raw_enabled) if isinstance(raw_enabled, list) else []
-    enabled = {item for item in items if isinstance(item, str)}
-    missing = [pack for pack in packs if pack not in enabled]
-    if not missing:
-        return []
-    return [
-        "WARNING: harness.toml was kept (project-owned); add "
-        f"{', '.join(json.dumps(p) for p in missing)} to [packs].enabled to activate the gates"
-    ]
+    warnings: list[str] = []
+    if packs:
+        table = data.get("packs")
+        raw_enabled = (
+            cast(dict[str, object], table).get("enabled") if isinstance(table, dict) else None
+        )
+        items = cast(list[object], raw_enabled) if isinstance(raw_enabled, list) else []
+        enabled = {item for item in items if isinstance(item, str)}
+        missing = [pack for pack in packs if pack not in enabled]
+        if missing:
+            warnings.append(
+                "WARNING: harness.toml was kept (project-owned); add "
+                f"{', '.join(json.dumps(p) for p in missing)} to [packs].enabled to activate "
+                "the gates"
+            )
+    if profile is not None:
+        proj_tbl = data.get("project")
+        raw_profile = (
+            cast(dict[str, object], proj_tbl).get("profile") if isinstance(proj_tbl, dict) else None
+        )
+        if raw_profile != profile:
+            warnings.append(
+                "WARNING: harness.toml was kept (project-owned); set "
+                f"profile = {profile} under [project] (or re-run with --sync-config)"
+            )
+    if skills:
+        skills_tbl = data.get("skills")
+        raw_skills = (
+            cast(dict[str, object], skills_tbl).get("enabled")
+            if isinstance(skills_tbl, dict)
+            else None
+        )
+        skill_items = cast(list[object], raw_skills) if isinstance(raw_skills, list) else []
+        enabled_skills = {item for item in skill_items if isinstance(item, str)}
+        missing_skills = [skill for skill in skills if skill not in enabled_skills]
+        if missing_skills:
+            warnings.append(
+                "WARNING: harness.toml was kept (project-owned); add "
+                f"{', '.join(json.dumps(s) for s in missing_skills)} to [skills].enabled "
+                "(or re-run with --sync-config)"
+            )
+    return warnings
 
 
 def render_report(target: Path, actions: Sequence[Action], options: Options) -> str:
@@ -484,7 +969,15 @@ def render_report(target: Path, actions: Sequence[Action], options: Options) -> 
     for action in actions:
         counts[action.status] += 1
     lines.append("Summary: " + ", ".join(f"{count} {name}" for name, count in counts.items()))
-    lines.extend(pack_warnings(target, actions, options.packs))
+    lines.extend(
+        pack_warnings(
+            target,
+            actions,
+            options.packs,
+            profile=options.profile,
+            skills=options.skills,
+        )
+    )
     return "\n".join(lines)
 
 
@@ -506,8 +999,15 @@ def main(
         return 0
     try:
         options = parse_args(args, Path.cwd() if cwd is None else cwd)
+        if options.show_catalog:
+            print(catalog.render_catalog(source, as_json=options.as_json), end="")
+            return 0
+        if options.recommend:
+            rec = catalog.inspect_target(source, options.target)
+            print(catalog.render_recommendation(rec, as_json=options.as_json), end="")
+            return 0
         actions = plan(source, options)
-    except InitError as exc:
+    except (InitError, catalog.CatalogError, ConfigError) as exc:
         print(f"HARNESS INIT FAILED: {exc}")
         print(USAGE)
         return 1

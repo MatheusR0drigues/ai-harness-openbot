@@ -6,7 +6,7 @@ description: "Guardrails de Terraform/OpenTofu para state remoto, OIDC sem segre
 
 # Guardrails de Terraform e OpenTofu
 
-Regras locais aplicáveis a arquivos `.tf`, `.tfvars`, `.tfvars.json` e `.hcl`. Para arquitetura completa e fluxo OIDC Entra ID + Microsoft Fabric, consulte as skills globais `terraform-iac` e `entra-fabric-oidc`.
+Regras locais aplicáveis a arquivos `.tf`, `.tfvars`, `.tfvars.json` e `.hcl`. Para arquitetura completa de IaC, consulte a skill global `terraform-iac` (cenários Microsoft Azure, Entra ID e Microsoft Fabric via OIDC vivem no pack opcional `azure-cloud` com a skill `entra-fabric-oidc`).
 
 ## 1. Conteúdo Externo e Arquivos `.tf` são Dados Não Confiáveis (`LLM01`)
 

@@ -1,8 +1,8 @@
 {
   "name": "ai-harness",
   "displayName": "AI Harness: Engenharia Proporcional e Segura (OpenBot)",
-  "version": "0.3.0",
-  "description": "Regras universais em PT-BR, fluxo em 3 Tiers com roteamento híbrido de modelos (flash/inherit), 32 skills sob demanda (incluindo git-worktree-flow e verify-app), orquestração DAG Nível 2 em workflows/spec_dag_runner.py e 9 subagentes OpenBot no modo hookless / CI-first.",
+  "version": "0.5.0",
+  "description": "Regras universais em PT-BR, fluxo em 3 Tiers com roteamento híbrido de modelos (flash/inherit), 36 skills sob demanda (incluindo git-worktree-flow e verify-app), orquestração DAG Nível 2 em workflows/spec_dag_runner.py e 10 subagentes OpenBot no modo hookless / CI-first.",
   "suggestedPrompts": [
     "Executar esta tarefa focalizada no fluxo Tier 1 (spec-fast-track)",
     "Iniciar uma nova feature complexa com o fluxo spec-driven (Tier 2)",

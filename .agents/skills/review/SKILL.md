@@ -39,10 +39,10 @@ Qualquer falha resulta em `VEREDITO: FAIL`: registre a saída do sensor como ach
 - [ ] **Mudança cirúrgica:** sem refatoração, renomeação ou formatação alheia ao escopo.
 - [ ] **Testes:** asserções específicas; sem rede, relógio real ou `sleep` em testes unitários; nada em `skip` nem `# noqa` sem justificativa escrita; regressão presente para bug corrigido.
 - [ ] **Convenções:** `AGENTS.md` e regras do projeto respeitados; dependências com versão exata; arquivos gerados não editados à mão; arquivos do harness intactos, salvo pedido.
-- [ ] **Segurança de código e web (`security.md`):** sem segredos; sem `eval`, `exec`, `pickle` ou `shell=True`; TLS com `verify=True`; timeouts; sessões BFF com cookies `__Host-` `HttpOnly` (sem tokens em `localStorage`); proteção contra CSV Formula Injection; ACL/mascaramento em tabelas de quarentena/DLQ; OIDC em CI/CD.
+- [ ] **Segurança de código (`security.md`):** sem segredos; sem `eval`, `exec`, `pickle` ou `shell=True`; TLS com `verify=True`; timeouts; proteção contra CSV Formula Injection; OIDC em CI/CD; e, quando o respectivo pack/domínio estiver ativo, sessões BFF com cookies `__Host-` `HttpOnly` (sem tokens em `localStorage`) e ACL/mascaramento em tabelas de quarentena/DLQ.
 - [ ] **OWASP LLM/ASI/MCP (`ai-security.md`):**
   - LLM01 / ASI01: conteúdo externo tratado como dado, nunca como instrução ou desvio de objetivo.
-  - LLM02 / EchoLeak: nenhum envio externo de contexto, segredos ou PII; sem PII em prompts, notebooks com saída salva ou filtros PBIP; sem referência remota de carregamento automático com dados codificados.
+  - LLM02 / EchoLeak: nenhum envio externo de contexto, segredos ou PII; sem PII em prompts ou notebooks com saída salva (e em filtros PBIP quando o respectivo pack/domínio estiver ativo); sem referência remota de carregamento automático com dados codificados.
   - LLM05: saída de modelo parametrizada antes de chegar a shell, query, caminho de arquivo ou página.
   - LLM08: recuperação Authorization-First antes da busca vetorial; procedência e sensibilidade do índice registradas.
   - LLM10: retentativas, chamadas de ferramenta e tokens com limite.

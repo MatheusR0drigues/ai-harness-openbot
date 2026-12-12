@@ -1,31 +1,30 @@
 ---
 name: pipeline-ci-cd
-description: "CI/CD seguro para pipelines de dados e DataOps: GitHub Actions com OIDC sem chaves estáticas, actions fixadas por SHA, Asset Bundles, Write-Audit-Publish (WAP), rollback Delta e testes PySpark em memória."
+description: "CI/CD universal e seguro no GitHub Actions: federação OIDC sem chaves estáticas, Actions fixadas por SHA de 40 caracteres, prevenção de script injection, concurrency, Environments e Reusable Workflows."
 ---
 
-# CI/CD e DataOps Seguro para Pipelines
+# CI/CD Universal e Supply Chain Security no GitHub Actions
 
-Padrão de entrega contínua para projetos de engenharia de dados com foco em autenticidade sem segredos estáticos, promoção segura de dados e controle de custos.
+Padrão agnóstico de stack para pipelines de integração e entrega contínua no GitHub Actions, focado em autenticidade efêmera, menor privilégio e isolamento contra injeção. Quando o pipeline promover cargas Lakehouse, PySpark, contratos ODCS ou projetos PBIP/TMDL, combine esta skill com [dataops-ci-cd](../dataops-ci-cd/SKILL.md).
 
-## Identidade e Cadeia de Suprimentos no CI
+## Identidade, Permissões e Cadeia de Suprimentos
 
-1. **Autenticação via OIDC (`id-token: write`):**
-   - Proibido armazenar chaves estáticas de longa duração (service principal secret, access keys de nuvem) em secrets de repositório quando o provedor suportar federação OIDC.
-   - Solicite tokens efêmeros de curta duração vinculados estritamente ao repositório, ambiente e branch autorizados.
+1. **Federação OIDC (`id-token: write`):**
+   - Proibido armazenar chaves estáticas de longa duração em secrets de repositório quando o provedor suportar federação OIDC.
+   - Declare `permissions:` no topo do workflow com menor privilégio (`contents: read`) e conceda `id-token: write` apenas no job que solicita o token efêmero, vinculado a repositório, ambiente e branch autorizados.
+2. **Pinning Imutável por SHA de 40 Caracteres:**
+   - Toda action externa em `uses:` deve ser fixada pelo **hash SHA completo de 40 caracteres** acompanhado de comentário com a tag de versão (ex.: `actions/checkout@<40-hex-sha> # vX.Y.Z`). Proibido usar tags móveis (`@v4`, `@main`, `@latest`).
+   - Todo passo `actions/checkout` deve definir `persist-credentials: false`.
+   - Dependências da aplicação ou infraestrutura seguem versões exatas com lockfile verificado.
 
-2. **Fixação Rígida de Dependências e Actions:**
-   - Actions de terceiros no workflow devem ser fixadas pelo **hash SHA completo do commit** (nunca tags móveis como `@v4` ou `@main`).
-   - Dependências Python/SQL de pipeline seguem versões exatas com lockfile verificado.
+## Hardening de Execução e Prevenção de Script Injection
 
-## Promoção Segura e Rollback de Dados
+- **Sem interpolação direta em `run:`:** nunca injete expressões de contexto do GitHub Actions (`$ + chaves duplas`) diretamente dentro de blocos `run:`, especialmente entradas não confiáveis (títulos/corpos de PR, nomes de branch, comentários ou inputs manuais).
+- Mapeie valores dinâmicos na chave `env:` do step e leia-os no shell entre aspas duplas (`"$MINHA_VAR"`).
+- Defina `timeout-minutes` explícito em todo job para impedir execuções travadas ou consumo indevido de minutos de runner.
 
-- **Empacotamento Declarativo:** use Asset Bundles ou infraestrutura como código para promover definições idênticas entre `dev`, `staging` e `prod`, parametrizando apenas catálogo, cluster e permissões por ambiente.
-- **Padrão Write-Audit-Publish (WAP) / Blue-Green:**
-  1. Escreva em ramo, partição isolada ou tabela temporária de validação.
-  2. Execute checagens de contrato, invariante `count(entrada) == count(limpos) + count(quarentena)` e sanidade estatística antes de promover o ponteiro final ao consumidor.
-- **Rollback em Delta Lake:** documente e teste o procedimento de reversão via `RESTORE TABLE <tabela> TO VERSION AS OF <n>` para recuperação imediata sem reconstruir histórico inteiro.
+## Orquestração, Concurrency e Promoção por Ambientes
 
-## Testes Rápidos e Controles FinOps
-
-- Execute testes unitários de transformações em memória local com PySpark (`assertDataFrameEqual(..., checkRowOrder=False)`) sem precisar de cluster remoto em PRs.
-- Configure limites de orçamento/alerta, *auto-termination* curto de clusters interativos e políticas de retenção/`VACUUM` para conter custos de computação e armazenamento ocioso.
+- **Controle de `concurrency`:** use `cancel-in-progress: true` em workflows de Pull Request para cancelar execuções obsoletas e economizar runners; exija `cancel-in-progress: false` em jobs de deploy (`staging`/`prod`) para evitar estado parcial corrompido.
+- **GitHub Environments:** proteja promoções para `staging` e `prod` com revisores obrigatórios (*required reviewers*) e restrições de branch/tag.
+- **Reusable Workflows e Composite Actions:** centralize lógica compartilhada de build, lint, segurança e deploy em `workflow_call` ou `.github/actions/*/action.yml` em vez de duplicar YAML entre repositórios.

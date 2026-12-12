@@ -10,8 +10,4 @@ rules = ["rules/ui_ux_design.md"]
 skills = [
   "dtcg-design-tokens",
   "dataviz-accessibility-darkmode",
-  "modular-monolith-bff",
-  "auth-bff-oauth",
-  "resilience-patterns",
-  "streamlit-production",
 ]

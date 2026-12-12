@@ -19,7 +19,7 @@ Regras específicas do projeto para código PySpark, consultas SQL e pipelines a
 
 - Respeite a invariante de conservação de registros entre estágios com qualidade aplicada: `count(entrada) == count(limpos) + count(quarentena)`.
 - Em SQL, trate lógica ternária de `NULL`: evite `NOT IN (SELECT ...)` e `col != 'X'` sem guarda; prefira `IS DISTINCT FROM`, `eqNullSafe` e `NOT EXISTS`.
-- Tabelas e filas de quarentena/DLQ herdam obrigatoriamente as mesmas ACLs, criptografia e política de retenção/LGPD da tabela de origem.
+- Tabelas e filas de quarentena/DLQ herdam obrigatoriamente as mesmas ACLs, mascaramento, criptografia e política de retenção curta/LGPD da camada de origem, pois podem conter payloads com PII.
 - Em fronteiras externas de ingestão, declare esquema explícito (`StructType`, Pandera ou Pydantic v2) alinhado ao contrato ODCS em vez de depender de `inferSchema=True` ou `SELECT *`.
 
 ## Testes de Transformação

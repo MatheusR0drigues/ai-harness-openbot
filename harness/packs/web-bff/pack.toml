@@ -1,0 +1,5 @@
+[pack]
+name = "web-bff"
+description = "Fronteira Backend-for-Frontend (BFF), sessoes OAuth/OIDC com cookies __Host-, protecao CSRF e arquitetura de monolito modular."
+rules = ["rules/web-bff.md"]
+skills = ["modular-monolith-bff", "auth-bff-oauth"]

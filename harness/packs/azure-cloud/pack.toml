@@ -1,0 +1,5 @@
+[pack]
+name = "azure-cloud"
+description = "Arquitetura Microsoft Azure, Entra ID e Microsoft Fabric com identidade federada OIDC sem segredos estaticos."
+agents = ["azure-architect"]
+skills = ["entra-fabric-oidc"]

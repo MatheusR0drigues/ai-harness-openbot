@@ -8,8 +8,7 @@ description: "Convenções de testes automatizados ao criar ou editar arquivos d
 
 ## Estrutura e Troféu de Testes (*Testing Trophy*)
 
-- Priorize análise estática (tipos + lint) e testes de integração determinísticos na fronteira real dos módulos (usando banco em memória, `tmp_path` ou Spark local) em vez de multiplicar testes unitários acoplados a mocks frágeis da própria lógica.
-- Em transformações PySpark ou de dados, declare `StructType` explícito nas fixtures e valide com `assertDataFrameEqual(..., checkRowOrder=False)` sem depender de cluster remoto.
+- Priorize análise estática (tipos + lint) e testes de integração determinísticos na fronteira real dos módulos (usando banco em memória ou `tmp_path`) em vez de multiplicar testes unitários acoplados a mocks frágeis da própria lógica.
 - Nomeie testes como `test_<comportamento>_<condição>` (ou o equivalente da stack).
 - Um comportamento por teste, com Arrange / Act / Assert visível e sem condicionais ou laços decidindo o que afirmar.
 - Para tabelas de entrada, use `pytest.mark.parametrize` (ou `test.each` / `it.each` em JavaScript) em vez de testes copiados.

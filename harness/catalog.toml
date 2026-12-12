@@ -1,0 +1,310 @@
+# Manifesto declarativo do catalogo de perfis, packs e skills do ai-harness.
+
+[profiles.1]
+name = "essential"
+description = "Utilitarios, scripts, CLIs internas, POCs e bibliotecas pequenas."
+skills = []
+
+[profiles.2]
+name = "standard"
+description = "Microsservicos, APIs, BFFs, servidores MCP e aplicacoes web."
+skills = ["repo-map", "pr-impact-analysis"]
+
+[profiles.3]
+name = "platform"
+description = "Lakehouses, monolitos modulares, plataformas multi-dominio e BI complexo."
+skills = ["repo-map", "pr-impact-analysis", "create-specialist"]
+
+[packs.python]
+category = "stack"
+
+[packs.node]
+category = "stack"
+
+[packs.web-ui]
+category = "stack"
+
+[packs.web-bff]
+category = "stack"
+
+[packs.terraform]
+category = "stack"
+
+[packs.azure-cloud]
+category = "stack"
+
+[packs.research-guard]
+category = "security"
+
+[packs.data-engineering]
+category = "domain"
+
+[packs.data-contracts]
+category = "domain"
+
+[packs.bi-pbip]
+category = "domain"
+
+[packs.ai-engineering]
+category = "domain"
+
+[packs.chatbot-agents]
+category = "domain"
+
+[packs.github]
+category = "ci"
+
+# --- Core Skills (6 universais) ---
+
+[skills.spec-fast-track]
+regime = "core"
+min_profile = 1
+composes_with = ["write-tests", "review"]
+tags = ["workflow", "tier-1", "planning"]
+
+[skills.spec-driven]
+regime = "core"
+min_profile = 1
+composes_with = ["write-tests", "review", "repo-map", "pr-impact-analysis"]
+tags = ["workflow", "tier-2", "spec"]
+
+[skills.review]
+regime = "core"
+min_profile = 1
+composes_with = ["write-tests", "pr-impact-analysis"]
+tags = ["audit", "quality", "security"]
+
+[skills.fix-bug]
+regime = "core"
+min_profile = 1
+composes_with = ["write-tests", "review"]
+tags = ["debugging", "regression", "tdd"]
+
+[skills.write-tests]
+regime = "core"
+min_profile = 1
+composes_with = ["review"]
+tags = ["testing", "determinism", "coverage"]
+
+[skills.git-worktree-flow]
+regime = "core"
+min_profile = 1
+composes_with = ["review", "pr-via-rest-api"]
+tags = ["git", "branch", "worktree"]
+
+# --- Profile Skills (3) ---
+
+[skills.repo-map]
+regime = "profile"
+min_profile = 2
+composes_with = ["spec-driven", "create-specialist"]
+tags = ["exploration", "context", "architecture"]
+
+[skills.pr-impact-analysis]
+regime = "profile"
+min_profile = 2
+composes_with = ["review", "spec-driven"]
+tags = ["impact", "contracts", "review"]
+
+[skills.create-specialist]
+regime = "profile"
+min_profile = 3
+composes_with = ["repo-map", "mcp-governance"]
+tags = ["agents", "specialist", "architecture"]
+
+# --- Constellation Skills (16) ---
+
+[skills.dtcg-design-tokens]
+regime = "constellation"
+min_profile = 2
+group = "web-ui"
+composes_with = ["dataviz-accessibility-darkmode", "verify-app"]
+tags = ["design-tokens", "dtcg", "css", "oklch"]
+
+[skills.dataviz-accessibility-darkmode]
+regime = "constellation"
+min_profile = 2
+group = "web-ui"
+composes_with = ["dtcg-design-tokens", "powerbi-pbip-tmdl", "verify-app"]
+tags = ["accessibility", "wcag", "dark-mode", "dataviz"]
+
+[skills.modular-monolith-bff]
+regime = "constellation"
+min_profile = 2
+group = "web-bff"
+composes_with = ["auth-bff-oauth", "resilience-patterns", "verify-app"]
+tags = ["bff", "architecture", "modular-monolith"]
+
+[skills.auth-bff-oauth]
+regime = "constellation"
+min_profile = 2
+group = "web-bff"
+composes_with = ["modular-monolith-bff", "verify-app"]
+tags = ["oauth", "pkce", "bff", "cookies", "security"]
+
+[skills.terraform-iac]
+regime = "constellation"
+min_profile = 2
+group = "terraform"
+composes_with = ["entra-fabric-oidc", "pipeline-ci-cd"]
+tags = ["terraform", "iac", "state", "security"]
+
+[skills.entra-fabric-oidc]
+regime = "constellation"
+min_profile = 2
+group = "azure-cloud"
+composes_with = ["terraform-iac", "pipeline-ci-cd"]
+tags = ["oidc", "entra-id", "fabric", "federated-identity"]
+
+[skills.medallion-lakeflow]
+regime = "constellation"
+min_profile = 2
+group = "data-engineering"
+composes_with = ["spark-delta-optimization", "data-contracts-odcs", "etl-queue-wip"]
+tags = ["medallion", "lakeflow", "delta", "quarantine"]
+
+[skills.spark-delta-optimization]
+regime = "constellation"
+min_profile = 2
+group = "data-engineering"
+composes_with = ["medallion-lakeflow", "pipeline-ci-cd"]
+tags = ["pyspark", "delta-lake", "performance"]
+
+[skills.data-contracts-odcs]
+regime = "constellation"
+min_profile = 2
+group = "data-contracts"
+composes_with = ["schema-drift-gatekeeper", "medallion-lakeflow"]
+tags = ["odcs", "data-contracts", "yaml", "sla"]
+
+[skills.schema-drift-gatekeeper]
+regime = "constellation"
+min_profile = 2
+group = "data-contracts"
+requires_skills = ["data-contracts-odcs"]
+composes_with = ["medallion-lakeflow", "powerbi-pbip-tmdl"]
+tags = ["schema-drift", "validation", "lineage"]
+
+[skills.powerbi-pbip-tmdl]
+regime = "constellation"
+min_profile = 2
+group = "bi-pbip"
+composes_with = ["dataviz-accessibility-darkmode", "data-contracts-odcs"]
+tags = ["powerbi", "pbip", "tmdl", "dax"]
+
+[skills.chatbot-context-memory]
+regime = "constellation"
+min_profile = 2
+group = "chatbot-agents"
+composes_with = ["chatbot-agent-loop", "secure-rag-design"]
+tags = ["chatbot", "context-engineering", "memory"]
+
+[skills.chatbot-agent-loop]
+regime = "constellation"
+min_profile = 2
+group = "chatbot-agents"
+composes_with = ["chatbot-context-memory", "chatbot-protocols-hitl", "resilience-patterns"]
+tags = ["chatbot", "agent-loop", "routing", "orchestration"]
+
+[skills.chatbot-protocols-hitl]
+regime = "constellation"
+min_profile = 2
+group = "chatbot-agents"
+requires_skills = ["mcp-governance"]
+composes_with = ["chatbot-agent-loop", "chatbot-evals-llmops"]
+tags = ["chatbot", "mcp", "ag-ui", "hitl", "owasp-asi"]
+
+[skills.chatbot-evals-llmops]
+regime = "constellation"
+min_profile = 2
+group = "chatbot-agents"
+composes_with = ["chatbot-agent-loop", "write-tests"]
+tags = ["chatbot", "evals", "llmops", "opentelemetry"]
+
+[skills.pipeline-ci-cd]
+regime = "constellation"
+min_profile = 2
+group = "github"
+composes_with = ["entra-fabric-oidc", "spark-delta-optimization", "data-contracts-odcs", "dataops-ci-cd"]
+tags = ["ci-cd", "github-actions", "oidc", "dataops"]
+
+# --- Standalone Skills (10) ---
+
+[skills.dataops-ci-cd]
+regime = "standalone"
+min_profile = 2
+composes_with = ["pipeline-ci-cd", "medallion-lakeflow", "data-contracts-odcs"]
+tags = ["dataops", "ci-cd", "databricks", "wap", "delta-lake"]
+detect_hints = ["databricks.yml", "delta-spark"]
+
+[skills.verify-app]
+regime = "standalone"
+min_profile = 1
+composes_with = ["write-tests", "review"]
+tags = ["browser", "ui", "e2e", "verification"]
+detect_hints = ["package.json", "playwright.config.ts", "playwright.config.js"]
+
+[skills.resilience-patterns]
+regime = "standalone"
+min_profile = 2
+composes_with = ["modular-monolith-bff", "chatbot-agent-loop"]
+tags = ["resilience", "cache", "circuit-breaker", "outbox", "saga"]
+detect_hints = ["redis", "tenacity", "opossum", "bullmq"]
+
+[skills.streamlit-production]
+regime = "standalone"
+min_profile = 1
+composes_with = ["verify-app", "write-tests"]
+tags = ["streamlit", "python", "dashboard", "ui"]
+detect_hints = ["streamlit"]
+
+[skills.etl-queue-wip]
+regime = "standalone"
+min_profile = 2
+composes_with = ["medallion-lakeflow", "resilience-patterns"]
+tags = ["etl", "queue", "streaming", "wip", "backpressure"]
+detect_hints = ["kafka", "celery", "rq", "airflow"]
+
+[skills.vault-graph-rag]
+regime = "standalone"
+min_profile = 2
+composes_with = ["secure-rag-design", "repo-map"]
+tags = ["markdown", "obsidian", "knowledge-graph", "rag"]
+detect_hints = ["docs/", ".obsidian", "mkdocs.yml"]
+
+[skills.pr-via-rest-api]
+regime = "standalone"
+min_profile = 1
+composes_with = ["git-worktree-flow", "pr-impact-analysis"]
+tags = ["github", "pull-request", "rest-api", "git"]
+detect_hints = [".git"]
+
+[skills.responsible-scraping]
+regime = "standalone"
+min_profile = 1
+composes_with = ["resilience-patterns", "write-tests"]
+tags = ["scraping", "http", "robots-txt", "lgpd", "rate-limit"]
+detect_hints = ["beautifulsoup4", "playwright", "scrapy", "httpx"]
+
+[skills.mcp-governance]
+regime = "standalone"
+min_profile = 2
+composes_with = ["chatbot-protocols-hitl", "secure-rag-design"]
+tags = ["mcp", "security", "oauth", "stdio", "owasp"]
+detect_hints = ["mcp", "fastmcp", "@modelcontextprotocol/sdk"]
+
+[skills.secure-rag-design]
+regime = "standalone"
+min_profile = 2
+composes_with = ["mcp-governance", "vault-graph-rag", "chatbot-context-memory"]
+tags = ["rag", "security", "acl", "owasp-llm", "vector-db"]
+detect_hints = ["pgvector", "qdrant", "chromadb", "langchain", "llama-index"]
+
+# --- Meta Skills (1) ---
+
+[skills.harness-setup]
+regime = "meta"
+min_profile = 1
+composes_with = ["repo-map", "create-specialist"]
+tags = ["setup", "onboarding", "harness", "context"]
+detect_hints = ["harness.toml", "AGENTS.md"]

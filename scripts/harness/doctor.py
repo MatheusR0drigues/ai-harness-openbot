@@ -33,7 +33,7 @@ from config import ConfigError, HarnessConfig
 from verify import RunResult
 
 REPO_ROOT = config.REPO_ROOT
-KIT_VERSION = "0.4.0"
+KIT_VERSION = "0.5.0"
 MIN_PYTHON = (3, 11)
 PROBE_TIMEOUT = 10
 HARNESS_TOOLS = frozenset({"ruff", "pyright", "pytest"})
@@ -47,12 +47,13 @@ CORE_SKILLS = (
     "review",
     "fix-bug",
     "write-tests",
-    "verify-app",
-    "harness-setup",
     "git-worktree-flow",
-    "repo-map",
-    "pr-impact-analysis",
 )
+DEFAULT_PROFILE_SKILLS: dict[int, tuple[str, ...]] = {
+    1: (),
+    2: ("repo-map", "pr-impact-analysis"),
+    3: ("repo-map", "pr-impact-analysis", "create-specialist"),
+}
 
 Runner = Callable[[Sequence[str], int], RunResult]
 Which = Callable[[str], str | None]
@@ -245,6 +246,107 @@ def check_packs(
     return checks
 
 
+def _lenient_profile_and_skills(target: Path) -> tuple[int | None, tuple[str, ...]]:
+    try:
+        data = tomllib.loads(target.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return None, ()
+    project = data.get("project")
+    raw_profile = (
+        cast(dict[str, object], project).get("profile") if isinstance(project, dict) else None
+    )
+    profile = (
+        raw_profile
+        if not isinstance(raw_profile, bool)
+        and isinstance(raw_profile, int)
+        and raw_profile in config.VALID_PROFILES
+        else None
+    )
+    skills_tbl = data.get("skills")
+    raw_skills = (
+        cast(dict[str, object], skills_tbl).get("enabled") if isinstance(skills_tbl, dict) else None
+    )
+    if not isinstance(raw_skills, list):
+        return profile, ()
+    skills = tuple(
+        dict.fromkeys(
+            item
+            for item in cast(list[object], raw_skills)
+            if isinstance(item, str) and config.PACK_ITEM_RE.fullmatch(item) is not None
+        )
+    )
+    return profile, skills
+
+
+def check_selected_skills(
+    root: Path,
+    cfg: HarnessConfig | None,
+    target: Path,
+    *,
+    external: bool = False,
+) -> Check:
+    """Verify skills declared by [project].profile and [skills].enabled (with requires_skills)."""
+    if external:
+        return Check("selected-skills", True, "external mode (selected skills from harness root)")
+    if (root / "plugin" / "plugin.json").is_file():
+        return Check("selected-skills", True, "canonical plugin repository")
+    profile, skills = (
+        (cfg.profile, cfg.skills) if cfg is not None else _lenient_profile_and_skills(target)
+    )
+    if profile is None and not skills:
+        return Check("selected-skills", True, "no profile or extra skills configured")
+
+    catalog_path = root / config.CATALOG_RELATIVE
+    if catalog_path.is_file():
+        try:
+            cat = config.load_catalog(root)
+        except ConfigError as exc:
+            return Check(
+                "selected-skills",
+                False,
+                str(exc),
+                "Restore harness/catalog.toml (`python scripts/harness/cli.py init --force`).",
+            )
+        seed_skills = (
+            list(cat.profiles[profile].skills)
+            if (profile is not None and profile in cat.profiles)
+            else []
+        )
+        seed_skills.extend(skills)
+        expected = list(dict.fromkeys(seed_skills))
+        seen = set(expected)
+        idx = 0
+        while idx < len(expected):
+            slug = expected[idx]
+            idx += 1
+            entry = cat.skills.get(slug)
+            if entry is None:
+                continue
+            for req in entry.requires_skills:
+                if req not in seen:
+                    seen.add(req)
+                    expected.append(req)
+    else:
+        seed_skills = list(DEFAULT_PROFILE_SKILLS.get(profile, ())) if profile is not None else []
+        seed_skills.extend(skills)
+        expected = list(dict.fromkeys(seed_skills))
+
+    agent_root = ".claude" if HOOKS_FILE.startswith(".claude/") else ".agents"
+    missing = [
+        f"{agent_root}/skills/{slug}/SKILL.md"
+        for slug in expected
+        if not (root / agent_root / "skills" / slug / "SKILL.md").is_file()
+    ]
+    if missing:
+        return Check(
+            "selected-skills",
+            False,
+            f"missing selected skill(s): {', '.join(missing)}",
+            "Run `python scripts/harness/cli.py init --force` to restore selected skills.",
+        )
+    return Check("selected-skills", True, f"{len(expected)} selected skill(s) present")
+
+
 def _probe(name: str, command: Sequence[str], runner: Runner) -> Check:
     result = runner(command, PROBE_TIMEOUT)
     if result.returncode == 0:
@@ -346,6 +448,15 @@ def run_checks(
         harness_root=harness_fallback,
         external=external,
     )
+    profile, selected_skills = (
+        (cfg.profile, cfg.skills) if cfg is not None else _lenient_profile_and_skills(target)
+    )
+    if (
+        not external
+        and not (root / "plugin" / "plugin.json").is_file()
+        and (profile is not None or selected_skills)
+    ):
+        checks.append(check_selected_skills(root, cfg, target, external=external))
     if cfg is not None:
         checks += diagnose(cfg, runner=runner, which=which, root=root)
     return tuple(checks)

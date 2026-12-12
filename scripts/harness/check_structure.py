@@ -111,6 +111,16 @@ WRITE_OR_SHELL_TOOLS = frozenset(
 AUDITOR_AGENTS = frozenset({"code-reviewer", "security-auditor"})
 VERDICT_TERMS = ("PASS", "FAIL", "blocker", "major", "minor")
 SHARED_SCRIPTS = ("check_secrets.py", "validate_spec.py")
+CORE_SKILL_NAMES = frozenset(
+    {
+        "spec-fast-track",
+        "spec-driven",
+        "review",
+        "fix-bug",
+        "write-tests",
+        "git-worktree-flow",
+    }
+)
 LEAK_TERMS = re.compile(r"(?i)\bAP-00[1-6]\b|\.claude\b|\.kiro\b|\.codex\b|\{\{")
 PRIVATE_TOKEN_RE = re.compile(r"src/[a-z0-9_-]+/|[a-z0-9]+(?:-[a-z0-9]+)*")
 # SHA-256 digests of lowercase private project/client identifiers and internal paths (ADR-0026).
@@ -576,6 +586,125 @@ def check_packs(root: Path) -> list[str]:
     return errors
 
 
+def _find_skill_cycle(graph: dict[str, tuple[str, ...]]) -> list[str] | None:
+    """Return the first deterministic `requires_skills` cycle as `[a, ..., a]`, or None."""
+    state: dict[str, int] = {}
+    path: list[str] = []
+
+    def visit(node: str) -> list[str] | None:
+        state[node] = 1
+        path.append(node)
+        for dep in sorted(graph.get(node, ())):
+            if dep not in graph:
+                continue
+            dep_state = state.get(dep, 0)
+            if dep_state == 1:
+                return [*path[path.index(dep) :], dep]
+            if dep_state == 0:
+                cycle = visit(dep)
+                if cycle is not None:
+                    return cycle
+        path.pop()
+        state[node] = 2
+        return None
+
+    for slug in sorted(graph):
+        if state.get(slug, 0) == 0:
+            cycle = visit(slug)
+            if cycle is not None:
+                return cycle
+    return None
+
+
+def check_catalog(root: Path) -> list[str]:
+    """Validate harness/catalog.toml referential integrity, core skills, and cycles."""
+    has_plugin = (root / PLUGIN / "plugin.json").is_file()
+    manifest = root / config.CATALOG_RELATIVE
+    if not manifest.is_file():
+        return ["harness/catalog.toml: file is missing"] if has_plugin else []
+    try:
+        catalog = config.load_catalog(root)
+    except config.ConfigError as exc:
+        return [f"harness/catalog.toml: {exc}"]
+
+    errors: list[str] = []
+    actual_core = frozenset(
+        slug for slug, entry in catalog.skills.items() if entry.regime == "core"
+    )
+    if actual_core != CORE_SKILL_NAMES:
+        missing_core = sorted(CORE_SKILL_NAMES - actual_core)
+        extra_core = sorted(actual_core - CORE_SKILL_NAMES)
+        parts: list[str] = []
+        if missing_core:
+            parts.append(f"missing: {', '.join(missing_core)}")
+        if extra_core:
+            parts.append(f"unexpected: {', '.join(extra_core)}")
+        errors.append(f"harness/catalog.toml: core regime mismatch ({'; '.join(parts)})")
+
+    for level, prof in sorted(catalog.profiles.items()):
+        for skill in prof.skills:
+            if skill not in catalog.skills:
+                errors.append(
+                    f"harness/catalog.toml: [profiles.{level}] references unknown skill `{skill}`"
+                )
+
+    for slug, entry in sorted(catalog.skills.items()):
+        for target in entry.requires_skills:
+            if target not in catalog.skills:
+                errors.append(
+                    f"harness/catalog.toml: [skills.{slug}].requires_skills references unknown "
+                    f"skill `{target}`"
+                )
+        for target in entry.composes_with:
+            if target not in catalog.skills:
+                errors.append(
+                    f"harness/catalog.toml: [skills.{slug}].composes_with references unknown "
+                    f"skill `{target}`"
+                )
+
+    cycle = _find_skill_cycle(
+        {slug: entry.requires_skills for slug, entry in catalog.skills.items()}
+    )
+    if cycle is not None:
+        errors.append(
+            f"harness/catalog.toml: requires_skills dependency cycle: {' -> '.join(cycle)}"
+        )
+
+    if has_plugin:
+        plugin_skills_dir = root / PLUGIN / "skills"
+        folder_names = {p.name for p in _folders(plugin_skills_dir)}
+        for name in sorted(folder_names - set(catalog.skills)):
+            errors.append(
+                f"{PLUGIN}/skills/{name}: orphan skill folder missing from harness/catalog.toml"
+            )
+        for slug in sorted(catalog.skills):
+            if not (plugin_skills_dir / slug / "SKILL.md").is_file():
+                errors.append(
+                    f"harness/catalog.toml: skill `{slug}` has no {PLUGIN}/skills/{slug}/SKILL.md"
+                )
+
+    packs_dir = root / config.PACKS_RELATIVE
+    if packs_dir.is_dir():
+        for pack_manifest in sorted(packs_dir.glob(f"*/{config.PACK_FILE}")):
+            try:
+                raw_table = cast(dict[str, object], tomllib.loads(read(pack_manifest)))
+            except (OSError, tomllib.TOMLDecodeError):
+                continue
+            pack_obj = raw_table.get("pack")
+            if not isinstance(pack_obj, dict):
+                continue
+            pack_table = cast(dict[str, object], pack_obj)
+            skills_obj = pack_table.get("skills")
+            if not isinstance(skills_obj, list):
+                continue
+            where = rel(pack_manifest, root)
+            for item in cast(list[object], skills_obj):
+                if isinstance(item, str) and item not in catalog.skills:
+                    errors.append(f"{where}: pack.skills references unknown catalog skill `{item}`")
+
+    return errors
+
+
 def _check_plugin_manifest(plugin: Path, root: Path) -> list[str]:
     manifest = plugin / "plugin.json"
     where = rel(manifest, root)
@@ -958,6 +1087,7 @@ CHECKS: tuple[Callable[[Path], list[str]], ...] = (
     check_references,
     check_hooks,
     check_packs,
+    check_catalog,
     check_plugin,
     check_leaks,
     check_local_agents,

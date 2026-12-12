@@ -12,7 +12,7 @@ Este guia documenta o contrato **hookless / CI-first** do pacote `ai-harness-ope
 
 - No container OpenBot (`$HOME = /data`), o Claude Code carrega skills e subagentes globais de `/data/.claude/skills/` e `/data/.claude/agents/`.
 - As skills em `.agents/skills/` funcionam via symlink em `/data/.claude/skills/`.
-- Os 9 subagentes em `claude/agents/*.md` possuem `tools` traduzidos para o vocabulário Claude Code (`Read`, `Grep`, `Glob`, `Bash`, `Edit`, `Write`) e devem ser linkados em `/data/.claude/agents/`.
+- Os 10 subagentes em `claude/agents/*.md` possuem `tools` traduzidos para o vocabulário Claude Code (`Read`, `Grep`, `Glob`, `Bash`, `Edit`, `Write`) e devem ser linkados em `/data/.claude/agents/`.
 
 ## Orquestração DAG Nível 2 (`workflows/spec_dag_runner.py`)
 

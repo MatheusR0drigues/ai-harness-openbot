@@ -60,8 +60,6 @@ REQUIRED_TERMS: dict[str, tuple[str, ...]] = {
         "proibido `shell=True`",
         "cookie",
         "storage state",
-        "BFF",
-        "__Host-",
         "Formula Injection",
     ),
     "plugin/rules/behavior.md": (
@@ -80,7 +78,19 @@ REQUIRED_TERMS: dict[str, tuple[str, ...]] = {
         "skip",
         "regressão",
         "Troféu de Testes",
+    ),
+    "harness/packs/web-bff/rules/web-bff.md": (
+        "BFF",
+        "__Host-",
+        "SameSite=Lax",
+        "CSRF",
+        "localStorage",
+    ),
+    "harness/packs/data-engineering/rules/data-engineering.md": (
         "assertDataFrameEqual",
+        "StructType",
+        "quarentena",
+        "DLQ",
     ),
 }
 CASES = [
@@ -105,6 +115,7 @@ SKILLS = (
     "data-contracts-odcs",
     "schema-drift-gatekeeper",
     "pipeline-ci-cd",
+    "dataops-ci-cd",
     "powerbi-pbip-tmdl",
     "dataviz-accessibility-darkmode",
     "dtcg-design-tokens",
@@ -642,6 +653,20 @@ def test_rule_states_the_required_instruction(path: str, term: str) -> None:
     text = (ROOT / path).read_text(encoding="utf-8")
 
     assert term.lower() in text.lower(), f"{path} must mention `{term}`"
+
+
+def test_core_rules_omit_domain_specific_leaks() -> None:
+    security = (ROOT / "plugin/rules/security.md").read_text(encoding="utf-8").lower()
+    ai_security = (ROOT / "plugin/rules/ai-security.md").read_text(encoding="utf-8").lower()
+    behavior = (ROOT / "plugin/rules/behavior.md").read_text(encoding="utf-8")
+    testing = (ROOT / "plugin/rules/testing.md").read_text(encoding="utf-8").lower()
+
+    assert "__host-" not in security
+    assert "dead letter" not in security
+    assert "filtro salvo de relatório" not in ai_security
+    assert "count(entrada) == count(limpos) + count(quarentena)" not in behavior
+    assert "assertdataframeequal" not in testing
+    assert "structtype" not in testing
 
 
 def test_plugin_ships_exactly_the_canonical_skills() -> None:
@@ -1265,3 +1290,38 @@ def test_entra_fabric_oidc_skill_covers_federated_providers() -> None:
         "github_issue_label",
     )
     assert missing_terms(text, required_terms) == []
+
+
+def test_dataops_ci_cd_and_universal_pipeline_ci_cd() -> None:
+    """Requisito 3.5: dataops-ci-cd concentrates DataOps while pipeline-ci-cd stays universal."""
+    dataops_path = PLUGIN / "skills" / "dataops-ci-cd" / "SKILL.md"
+    assert dataops_path.is_file(), "missing plugin/skills/dataops-ci-cd/SKILL.md"
+    dataops_text = dataops_path.read_text(encoding="utf-8")
+    assert (
+        missing_terms(
+            dataops_text,
+            (
+                "Asset Bundles",
+                "Write-Audit-Publish",
+                "RESTORE TABLE",
+                "assertDataFrameEqual",
+                "ODCS",
+            ),
+        )
+        == []
+    )
+
+    pipeline_text = (PLUGIN / "skills" / "pipeline-ci-cd" / "SKILL.md").read_text(encoding="utf-8")
+    assert (
+        missing_terms(
+            pipeline_text,
+            (
+                "id-token: write",
+                "SHA",
+                "persist-credentials: false",
+                "concurrency",
+                "dataops-ci-cd",
+            ),
+        )
+        == []
+    )

@@ -1,6 +1,6 @@
 ---
 trigger: model_decision
-description: "Regras detalhadas de comportamento do agente: fluxo em 3 Tiers, roteamento Hydrogen (flash/inherit), higienização de contexto (Prefix Caching e anti-lost-in-the-middle), simplicidade, mudança cirúrgica, invariantes de dados, ciclo anti-loop de 2 falhas e critério de pronto."
+description: "Regras detalhadas de comportamento do agente: fluxo em 3 Tiers, roteamento Hydrogen (flash/inherit), higienização de contexto (Prefix Caching e anti-lost-in-the-middle), simplicidade, mudança cirúrgica, ciclo anti-loop de 2 falhas e critério de pronto."
 ---
 
 # Comportamento do Agente
@@ -59,9 +59,8 @@ Expande os princípios resumidos em `AGENTS.md`. Estas regras equilibram velocid
 - Requisitos conflitam entre si ou com `AGENTS.md`.
 - A decisão é arquitetural e difícil de reverter.
 
-## 7. Critério de Pronto e Invariantes de Dados
+## 7. Critério de Pronto
 
-- **Em pipelines de dados:** preserve invariantes explícitos de conservação (`count(entrada) == count(limpos) + count(quarentena)`) e trate a lógica ternária de `NULL` explicitamente em joins e filtros de qualidade (`IS DISTINCT FROM`, `coalesce`), pois predicados simples `col != val` descartam nulos silenciosamente.
 - **Tier 0/1:** `python scripts/harness/verify.py --fast` (ou lint/testes rápidos) com código `0` e `git diff --stat` relido.
 - **Tier 2:** `verify` completo terminando com código `0` após a última edição, saída real colada na resposta, `git diff --stat` e `git diff` conferidos, ADR em `docs/adr/` se arquitetura/dependência mudou e `VEREDITO: PASS` do revisor independente (`review` / `code-reviewer`).
 

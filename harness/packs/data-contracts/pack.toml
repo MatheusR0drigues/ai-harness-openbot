@@ -1,0 +1,4 @@
+[pack]
+name = "data-contracts"
+description = "Contratos de dados declarativos no padrao Open Data Contract Standard (ODCS) e prevencao proativa de schema drift."
+skills = ["data-contracts-odcs", "schema-drift-gatekeeper"]

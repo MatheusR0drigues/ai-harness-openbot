@@ -5,11 +5,11 @@ Este arquivo é um mapa enxuto (mantenha em até 150 linhas; limite rígido de 2
 
 ## Projeto
 
-Ainda não preenchido. Antes de iniciar trabalho de feature, acione a skill `harness-setup` em `.agents/skills/harness-setup/SKILL.md` para registrar propósito, usuários e escopo em `.agents/rules/product.md`.
+Ainda não preenchido. Antes de iniciar trabalho de feature, registre propósito, usuários e escopo em `.agents/rules/product.md` (ou acione a skill `harness-setup` a partir do repositório fonte `ai-harness`).
 
 ## Stack
 
-Ainda não definida. Execute `harness-setup` para configurar `harness.toml` e ativar os packs aplicáveis entre os 9 disponíveis (`python`, `node`, `web-ui`, `research-guard`, `data-engineering`, `bi-pbip`, `terraform`, `ai-engineering`, `github`). O runtime de hooks e gates usa apenas biblioteca padrão Python (`>= 3.11`).
+Ainda não definida. Execute `harness-setup` para configurar `harness.toml` e ativar os packs aplicáveis entre os 13 disponíveis (`python`, `node`, `web-ui`, `web-bff`, `research-guard`, `data-engineering`, `data-contracts`, `bi-pbip`, `terraform`, `azure-cloud`, `ai-engineering`, `github`, `chatbot-agents`). O runtime de hooks e gates usa apenas biblioteca padrão Python (`>= 3.11`).
 
 ## Comandos
 
@@ -31,7 +31,7 @@ Em sistemas Unix onde `python` apontar para Python 2 ou não existir, utilize `p
 
 - `.agents/rules/`: Core Bundle (`security.md`, `ai-security.md`, `behavior.md`, `testing.md`), regras locais (`product.md`, `tech.md`, `structure.md`, `anti-patterns.md`) e regras de packs (máximo de `24000` bytes por arquivo).
 - `.agents/agents/`: 5 subagentes core (`researcher`, `planner`, `implementer`, `code-reviewer`, `security-auditor`) mais especialistas declarados pelos packs habilitados.
-- `.agents/skills/`: 10 skills de workflow do Core Bundle (`spec-fast-track`, `spec-driven`, `review`, `fix-bug`, `write-tests`, `verify-app`, `harness-setup`, `git-worktree-flow`, `repo-map`, `pr-impact-analysis`) e skills dos packs.
+- `.agents/skills/`: 6 skills de workflow do Core Bundle (`spec-fast-track`, `spec-driven`, `review`, `fix-bug`, `write-tests`, `git-worktree-flow`) e skills dos packs.
 - `.github/workflows/harness-verify.yml`: gate obrigatório de CI OpenBot projetado pelo `init`.
 - `specs/<feature>/`: especificações `spec-driven` (`requirements.md`, `design.md`, `tasks.md`, `progress.md`).
 - `scripts/harness/`: runtime `stdlib-only` de hooks, guardas e sensores determinísticos.

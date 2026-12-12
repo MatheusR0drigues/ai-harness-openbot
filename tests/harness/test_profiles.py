@@ -16,10 +16,13 @@ PACKS = (
     "python",
     "node",
     "web-ui",
+    "web-bff",
     "research-guard",
     "data-engineering",
+    "data-contracts",
     "bi-pbip",
     "terraform",
+    "azure-cloud",
     "ai-engineering",
     "github",
     "chatbot-agents",
@@ -41,10 +44,13 @@ EXPECTED_GATES = {
     ),
     "node": ("node-lint", "node-types", "node-tests", "node-audit"),
     "web-ui": (),
+    "web-bff": (),
     "research-guard": (),
     "data-engineering": ("spark-antipatterns",),
+    "data-contracts": (),
     "bi-pbip": ("pbip-sanity",),
     "terraform": ("terraform-sanity",),
+    "azure-cloud": (),
     "ai-engineering": (),
     "github": (),
     "chatbot-agents": (),
@@ -140,8 +146,8 @@ def test_pack_loads_with_stack_gates_only(name: str) -> None:
 
     assert pack.name == name
     assert pack.description.strip()
-    assert pack.rules or (pack.agents and pack.skills), (
-        "every pack ships rules or declarative agents and skills"
+    assert pack.rules or pack.skills or pack.agents, (
+        "every pack ships rules, skills, or declarative agents"
     )
     assert tuple(gate.name for gate in pack.gates) == EXPECTED_GATES[name]
     assert all(gate.group == "stack" for gate in pack.gates)
@@ -214,6 +220,17 @@ def test_python_rule_targets_python_files() -> None:
     fields, _ = frontmatter((PACKS_DIR / "python" / "rules" / "python.md").read_text("utf-8"))
 
     assert (fields["trigger"], fields["globs"]) == ("glob", "**/*.py")
+
+
+def test_chatbot_agents_rule_uses_model_decision() -> None:
+    text = (PACKS_DIR / "chatbot-agents" / "rules" / "chatbot-agents.md").read_text(
+        encoding="utf-8"
+    )
+    fields, problems = frontmatter(text)
+
+    assert problems == []
+    assert fields["trigger"] == "model_decision"
+    assert bool(fields.get("description"))
 
 
 @pytest.mark.parametrize(
@@ -308,3 +325,51 @@ def test_pack_gate_names_do_not_collide_with_repository_gates() -> None:
 
     names = [gate.name for gate in combined.gates]
     assert len(names) == len(set(names))
+
+
+def test_factored_pack_boundaries_and_cohesion() -> None:
+    web_ui = load("web-ui")
+    assert web_ui.rules == ("rules/ui_ux_design.md",)
+    assert web_ui.skills == ("dtcg-design-tokens", "dataviz-accessibility-darkmode")
+    assert "__Host-" not in (PACKS_DIR / "web-ui" / "rules" / "ui_ux_design.md").read_text(
+        encoding="utf-8"
+    )
+
+    web_bff = load("web-bff")
+    assert web_bff.rules == ("rules/web-bff.md",)
+    assert web_bff.skills == ("modular-monolith-bff", "auth-bff-oauth")
+    web_bff_text = (PACKS_DIR / "web-bff" / "rules" / "web-bff.md").read_text(encoding="utf-8")
+    for term in ("__Host-", "SameSite=Lax", "CSRF"):
+        assert term in web_bff_text
+
+    terraform = load("terraform")
+    assert terraform.rules == ("rules/terraform.md",)
+    assert terraform.skills == ("terraform-iac",)
+    assert terraform.agents == ()
+
+    azure_cloud = load("azure-cloud")
+    assert azure_cloud.rules == ()
+    assert azure_cloud.agents == ("azure-architect",)
+    assert azure_cloud.skills == ("entra-fabric-oidc",)
+
+    data_eng = load("data-engineering")
+    assert data_eng.rules == ("rules/data-engineering.md",)
+    assert data_eng.agents == ("databricks-architect",)
+    assert data_eng.skills == ("medallion-lakeflow", "spark-delta-optimization")
+
+    data_contracts = load("data-contracts")
+    assert data_contracts.rules == ()
+    assert data_contracts.agents == ()
+    assert data_contracts.skills == ("data-contracts-odcs", "schema-drift-gatekeeper")
+
+    ai_eng = load("ai-engineering")
+    assert ai_eng.agents == ("claude-architect",)
+    assert ai_eng.skills == ("mcp-governance", "secure-rag-design")
+
+    research_guard = load("research-guard")
+    assert research_guard.rules == ("rules/research-policy.md",)
+    assert research_guard.skills == ()
+
+    github = load("github")
+    assert github.agents == ("github-architect",)
+    assert github.skills == ("pipeline-ci-cd",)

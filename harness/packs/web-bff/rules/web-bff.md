@@ -1,0 +1,24 @@
+---
+trigger: model_decision
+description: "Fronteira Backend-for-Frontend (BFF), sessões OAuth 2.1/OIDC com cookies __Host-, proteção CSRF e monólito modular."
+---
+
+# Fronteira BFF, Sessões Web e Monólito Modular
+
+Diretrizes aplicáveis a backends web que atendem SPAs/interfaces e mediam autenticação OAuth/OIDC e limites de domínio. Para detalhamento operacional, consulte as skills `modular-monolith-bff` e `auth-bff-oauth`.
+
+## Padrão BFF (Backend-for-Frontend) e OAuth 2.1 / OIDC
+
+- Conduza o fluxo **OAuth 2.1 / OIDC (Authorization Code com PKCE `S256`, `state` e `nonce`)** exclusivamente no servidor **BFF**, mantendo `access_token`, `refresh_token` e segredos de cliente fora do navegador.
+- **Proibido armazenar JWT ou tokens de sessão em `localStorage` ou `sessionStorage`:** o navegador recebe apenas um identificador de sessão opaco em cookie protegido.
+- Realize **rotação de sessão no login** e rotação de `refresh_token` no servidor com detecção de reuso (revogando a família de sessão em caso de replay).
+
+## Contrato de Cookies e Proteção CSRF
+
+- Todo cookie de sessão emitido pelo BFF usa prefixo **`__Host-`** (ex.: `__Host-session`) com `Path=/`, sem atributo `Domain`, e flags obrigatórias **`HttpOnly; Secure; SameSite=Lax`** (ou `SameSite=Strict` quando não houver redirecionamento externo na entrada).
+- Toda rota de mutação (`POST`, `PUT`, `PATCH`, `DELETE`) autenticada por cookie exige proteção **CSRF** (validação estrita de `Origin`/`Referer`, cabeçalho customizado ou token anti-CSRF sincronizado na sessão) e CORS sem curinga (`*`) quando `credentials: true` estiver ativo.
+
+## Fronteiras de Monólito Modular
+
+- Organize o backend por **módulos de domínio** sem *joins* cruzados entre esquemas/tabelas internas de módulos distintos.
+- Comunique módulos apenas por **fachadas públicas tipadas** (ou eventos via Outbox) e mantenha contratos explícitos entre BFF e interface web.

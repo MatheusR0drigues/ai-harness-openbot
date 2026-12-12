@@ -561,31 +561,28 @@ def test_load_pack_requires_list_of_strings_for_skills_and_agents(
         (
             "data-engineering",
             ("databricks-architect",),
-            (
-                "medallion-lakeflow",
-                "spark-delta-optimization",
-                "data-contracts-odcs",
-                "schema-drift-gatekeeper",
-                "etl-queue-wip",
-                "pipeline-ci-cd",
-            ),
+            ("medallion-lakeflow", "spark-delta-optimization"),
+        ),
+        (
+            "data-contracts",
+            (),
+            ("data-contracts-odcs", "schema-drift-gatekeeper"),
         ),
         (
             "web-ui",
             (),
-            (
-                "dtcg-design-tokens",
-                "dataviz-accessibility-darkmode",
-                "modular-monolith-bff",
-                "auth-bff-oauth",
-                "resilience-patterns",
-                "streamlit-production",
-            ),
+            ("dtcg-design-tokens", "dataviz-accessibility-darkmode"),
         ),
-        ("research-guard", (), ("vault-graph-rag",)),
+        (
+            "web-bff",
+            (),
+            ("modular-monolith-bff", "auth-bff-oauth"),
+        ),
+        ("research-guard", (), ()),
         ("python", (), ()),
         ("node", (), ()),
-        ("terraform", ("azure-architect",), ("terraform-iac", "entra-fabric-oidc")),
+        ("terraform", (), ("terraform-iac",)),
+        ("azure-cloud", ("azure-architect",), ("entra-fabric-oidc",)),
     ],
 )
 def test_existing_packs_declare_expected_skills_and_agents(
@@ -605,10 +602,13 @@ def test_new_packs_ai_engineering_and_github() -> None:
             "python",
             "node",
             "web-ui",
+            "web-bff",
             "research-guard",
             "data-engineering",
+            "data-contracts",
             "bi-pbip",
             "terraform",
+            "azure-cloud",
             "ai-engineering",
             "github",
             "chatbot-agents",
@@ -629,7 +629,7 @@ def test_new_packs_ai_engineering_and_github() -> None:
     chatbot_pack = config.load_pack(config.REPO_ROOT, "chatbot-agents")
 
     assert ai_pack.agents == ("claude-architect",)
-    assert ai_pack.skills == ("mcp-governance", "secure-rag-design", "create-specialist")
+    assert ai_pack.skills == ("mcp-governance", "secure-rag-design")
     assert github_pack.agents == ("github-architect",)
     assert github_pack.skills == ("pipeline-ci-cd",)
     assert chatbot_pack.rules == ("rules/chatbot-agents.md",)
@@ -820,3 +820,98 @@ def test_safe_value_patterns_with_a_provider_token_prefix_are_rejected(
 
     with pytest.raises(ConfigError, match=message):
         config.load(write(tmp_path, text))
+
+
+def test_load_catalog_validates_canonical_manifest() -> None:
+    catalog = config.load_catalog(config.REPO_ROOT)
+
+    assert set(catalog.profiles) == {1, 2, 3}
+    assert catalog.profiles[1].skills == ()
+    assert catalog.profiles[2].skills == ("repo-map", "pr-impact-analysis")
+    assert catalog.profiles[3].skills == (
+        "repo-map",
+        "pr-impact-analysis",
+        "create-specialist",
+    )
+    assert len(config.SUPPORTED_PACKS) == 13
+    assert set(catalog.packs) == config.SUPPORTED_PACKS
+
+    skill_dirs = {p.name for p in (config.REPO_ROOT / "plugin" / "skills").iterdir() if p.is_dir()}
+    assert len(skill_dirs) == 36
+    assert set(catalog.skills) == skill_dirs
+
+    core_skills = {k for k, v in catalog.skills.items() if v.regime == "core"}
+    assert core_skills == {
+        "spec-fast-track",
+        "spec-driven",
+        "review",
+        "fix-bug",
+        "write-tests",
+        "git-worktree-flow",
+    }
+    assert catalog.skills["harness-setup"].regime == "meta"
+    assert catalog.skills["dataops-ci-cd"].regime == "standalone"
+    assert catalog.skills["pr-via-rest-api"].regime == "standalone"
+    assert catalog.skills["responsible-scraping"].regime == "standalone"
+    assert "mcp-governance" in catalog.skills["chatbot-protocols-hitl"].requires_skills
+
+
+@pytest.mark.parametrize(
+    ("toml_body", "match"),
+    [
+        (None, r"catalog\.toml"),
+        ("[unknown]\nx = 1\n", r"unknown"),
+        ('[profiles.4]\nname = "x"\ndescription = "y"\n', r"profiles"),
+        ('[skills.demo-skill]\nregime = "invalid"\n', r"regime"),
+        ('[skills.demo-skill]\nregime = "standalone"\nmin_profile = 0\n', r"min_profile"),
+        ('[skills.demo-skill]\nregime = "standalone"\nmin_profile = 4\n', r"min_profile"),
+        ('[skills.demo-skill]\nregime = "standalone"\nmin_profile = true\n', r"min_profile"),
+        ('[skills.demo-skill]\nregime = "standalone"\nunknown_key = "x"\n', r"unknown_key"),
+        ('[skills.Bad_Name]\nregime = "standalone"\n', r"Bad_Name"),
+    ],
+)
+def test_load_catalog_rejects_invalid_manifests(
+    tmp_path: Path, toml_body: str | None, match: str
+) -> None:
+    if toml_body is not None:
+        catalog_path = tmp_path / "harness" / "catalog.toml"
+        catalog_path.parent.mkdir(parents=True, exist_ok=True)
+        catalog_path.write_text(toml_body, encoding="utf-8")
+
+    with pytest.raises(ConfigError, match=match):
+        config.load_catalog(tmp_path)
+
+
+def test_parse_accepts_optional_profile_and_skills() -> None:
+    base = config.parse({"project": {"name": "demo"}})
+    assert base.profile is None
+    assert base.skills == ()
+
+    custom = config.parse(
+        {
+            "project": {"name": "demo", "profile": 2},
+            "skills": {"enabled": ["verify-app", "pr-via-rest-api", "verify-app"]},
+        }
+    )
+    assert custom.profile == 2
+    assert custom.skills == ("verify-app", "pr-via-rest-api")
+
+
+@pytest.mark.parametrize(
+    ("bad_data", "match"),
+    [
+        ({"project": {"name": "demo", "profile": True}}, r"project\.profile"),
+        ({"project": {"name": "demo", "profile": 0}}, r"project\.profile"),
+        ({"project": {"name": "demo", "profile": 4}}, r"project\.profile"),
+        ({"project": {"name": "demo", "profile": "2"}}, r"project\.profile"),
+        ({"project": {"name": "demo"}, "skills": {"unknown": []}}, r"skills: unknown key"),
+        (
+            {"project": {"name": "demo"}, "skills": {"enabled": ["Bad_Skill"]}},
+            r"skills\.enabled",
+        ),
+        ({"project": {"name": "demo"}, "skills": {"enabled": [""]}}, r"skills\.enabled"),
+    ],
+)
+def test_parse_rejects_invalid_profile_and_skills(bad_data: dict[str, object], match: str) -> None:
+    with pytest.raises(ConfigError, match=match):
+        config.parse(bad_data)

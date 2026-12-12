@@ -1,5 +1,5 @@
 ---
-trigger: always_on
+trigger: model_decision
 description: "Diretrizes de engenharia para chatbots agênticos em produção: context engineering, KV-Cache, loop determinístico, RAG híbrido com ACL, protocolos MCP/AG-UI, segurança CaMeL e evals pass^k."
 ---
 

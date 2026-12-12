@@ -16,9 +16,8 @@ Regras de segurança específicas do projeto ficam em `.agents/rules/` do reposi
 - Se um segredo vazar para um arquivo, remova-o e avise o humano de que ele precisa ser rotacionado.
 - O scanner de segredos roda como gate e como hook de pré-escrita. O marcador de exceção do scanner serve só para falso positivo comprovado, na linha exata, com justificativa no diff.
 
-## 2. Sessões, Cookies BFF e Storage State
+## 2. Sessões, Cookies e Storage State
 
-- Em aplicações web com autenticação OAuth/OIDC, adote padrão **BFF (Backend-for-Frontend)** mantendo tokens no servidor e expondo apenas cookie `__Host-` com `HttpOnly; Secure; SameSite=Lax` e proteção CSRF; proibido guardar tokens JWT ou de sessão em `localStorage` ou `sessionStorage`.
 - Estado de sessão de navegador (`storage_state.json`, dumps de cookies, perfis de navegador automatizado), tokens de sessão e cookies de autenticação são credenciais: ficam fora do git (`.gitignore`), nunca são versionados, colados no chat ou usados como fixture.
 - Gere estado de sessão fora do repositório ou em diretório temporário, com permissão restrita ao usuário, e apague ao terminar.
 - Fixtures de teste usam cookies e sessões sintéticos, montados em tempo de execução.
@@ -49,11 +48,10 @@ Regras de segurança específicas do projeto ficam em `.agents/rules/` do reposi
 - Certificado corporativo ou autoassinado: aponte o bundle de CA confiável em vez de desligar a verificação.
 - Timeout em toda chamada de rede. Host novo é declarado no design da mudança.
 
-## 7. Erros, Logs e Quarentena de Dados
+## 7. Erros e Logs
 
 - Erro mostrado ao usuário não vaza stack trace, SQL, host, credenciais ou nome de esquema.
 - Dado pessoal não vai para log sem regra explícita do projeto.
-- Tabelas de quarentena e *Dead Letter Queues* (DLQ) de pipelines herdam as ACLs, mascaramento e retenção curta da camada de origem, pois podem conter payloads com PII.
 
 ## 8. O Próprio Harness
 

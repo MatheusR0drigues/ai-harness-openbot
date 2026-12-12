@@ -24,10 +24,13 @@ SUPPORTED_PACKS = frozenset(
         "python",
         "node",
         "web-ui",
+        "web-bff",
         "research-guard",
         "data-engineering",
+        "data-contracts",
         "bi-pbip",
         "terraform",
+        "azure-cloud",
         "ai-engineering",
         "github",
         "chatbot-agents",
@@ -56,6 +59,7 @@ TOP_LEVEL_KEYS = frozenset(
     {
         "project",
         "packs",
+        "skills",
         "secrets",
         "untrusted",
         "code_risks",
@@ -66,8 +70,9 @@ TOP_LEVEL_KEYS = frozenset(
         "init",
     }
 )
-PROJECT_KEYS = frozenset({"name"})
+PROJECT_KEYS = frozenset({"name", "profile"})
 PACKS_KEYS = frozenset({"enabled"})
+SKILLS_KEYS = frozenset({"enabled"})
 AGENTS_KEYS = frozenset({"allow_override"})
 INIT_KEYS = frozenset({"skip_templates"})
 INIT_TEMPLATE_NAMES = ("anti-patterns", "product", "structure", "tech")
@@ -92,6 +97,15 @@ PACK_HOOK_EVENTS = (
     "Stop",
 )
 DEFAULT_HOOK_TIMEOUT = 30
+CATALOG_RELATIVE = Path("harness") / "catalog.toml"
+SKILL_REGIMES = ("core", "profile", "constellation", "standalone", "meta")
+VALID_PROFILES = (1, 2, 3)
+CATALOG_TOP_KEYS = frozenset({"profiles", "packs", "skills"})
+CATALOG_PROFILE_KEYS = frozenset({"name", "description", "skills"})
+CATALOG_PACK_KEYS = frozenset({"category"})
+CATALOG_SKILL_KEYS = frozenset(
+    {"regime", "min_profile", "group", "requires_skills", "composes_with", "tags", "detect_hints"}
+)
 
 
 class ConfigError(ValueError):
@@ -138,6 +152,8 @@ class HarnessConfig:
     extra_patterns: tuple[SecretPattern, ...]
     gates: tuple[Gate, ...]
     packs: tuple[str, ...] = ()
+    profile: int | None = None
+    skills: tuple[str, ...] = ()
     safe_values: tuple[str, ...] = ()
     safe_value_patterns: tuple[re.Pattern[str], ...] = ()
     untrusted: ScanSettings = ScanSettings()
@@ -147,6 +163,47 @@ class HarnessConfig:
     core_required_gates: tuple[str, ...] = ()
     agents_allow_override: tuple[str, ...] = ()
     init_skip_templates: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ProfileEntry:
+    """Profile definition read from harness/catalog.toml."""
+
+    level: int
+    name: str
+    description: str
+    skills: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class SkillEntry:
+    """Skill metadata and graph edges read from harness/catalog.toml."""
+
+    name: str
+    regime: str
+    min_profile: int = 1
+    group: str = ""
+    requires_skills: tuple[str, ...] = ()
+    composes_with: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()
+    detect_hints: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogPackEntry:
+    """Pack category entry read from harness/catalog.toml."""
+
+    name: str
+    category: str
+
+
+@dataclass(frozen=True, slots=True)
+class Catalog:
+    """Validated declarative catalog read from harness/catalog.toml."""
+
+    profiles: dict[int, ProfileEntry]
+    packs: dict[str, CatalogPackEntry]
+    skills: dict[str, SkillEntry]
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,6 +397,38 @@ def _parse_packs(value: object) -> tuple[str, ...]:
     return tuple(dict.fromkeys(enabled))
 
 
+def _kebab_list(value: object, where: str) -> tuple[str, ...]:
+    items = _str_list(value, where, allow_empty=True)
+    for item in items:
+        if PACK_ITEM_RE.fullmatch(item) is None:
+            raise ConfigError(
+                f"{where}: invalid identifier `{item}` (expected lowercase kebab-case)"
+            )
+    return tuple(dict.fromkeys(items))
+
+
+def _unique_str_list(value: object, where: str) -> tuple[str, ...]:
+    items = _str_list(value, where, allow_empty=True)
+    for item in items:
+        if not item.strip():
+            raise ConfigError(f"{where} must be a list of non-empty strings")
+    return tuple(dict.fromkeys(items))
+
+
+def _parse_skills(value: object) -> tuple[str, ...]:
+    table = _table(value, "skills")
+    _check_keys(table, SKILLS_KEYS, "skills")
+    return _kebab_list(table.get("enabled", []), "skills.enabled")
+
+
+def _parse_profile(value: object) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value not in VALID_PROFILES:
+        raise ConfigError("project.profile must be 1, 2 or 3")
+    return value
+
+
 def _parse_scan(value: object, where: str) -> ScanSettings:
     table = _table(value, where)
     _check_keys(table, SCAN_KEYS, where)
@@ -434,7 +523,9 @@ def parse(data: dict[str, object]) -> HarnessConfig:
         seen.add(gate.name)
     return HarnessConfig(
         project_name=_str(project.get("name", "unnamed-project"), "project.name"),
+        profile=_parse_profile(project.get("profile")),
         packs=_parse_packs(data.get("packs", {})),
+        skills=_parse_skills(data.get("skills", {})),
         exempt_paths=_str_list(
             secrets.get("exempt_paths", []), "secrets.exempt_paths", allow_empty=True
         ),
@@ -650,3 +741,101 @@ def load(path: Path | None = None, *, harness_root: Path | None = None) -> Harne
         else:
             packs_list.append(load_pack(harness_root, name))
     return merge_packs(merged, tuple(packs_list))
+
+
+def _parse_catalog_profiles(raw_profiles: dict[str, object], where: str) -> dict[int, ProfileEntry]:
+    profiles: dict[int, ProfileEntry] = {}
+    for raw_level, raw_entry in raw_profiles.items():
+        if raw_level not in ("1", "2", "3"):
+            raise ConfigError(
+                f"{where} [profiles]: invalid profile level `{raw_level}` (expected 1, 2 or 3)"
+            )
+        level = int(raw_level)
+        entry_where = f"{where} [profiles.{raw_level}]"
+        entry = _table(raw_entry, entry_where)
+        _check_keys(entry, CATALOG_PROFILE_KEYS, entry_where)
+        profiles[level] = ProfileEntry(
+            level=level,
+            name=_str(entry.get("name"), f"{entry_where}.name"),
+            description=_str(entry.get("description"), f"{entry_where}.description"),
+            skills=_kebab_list(entry.get("skills", []), f"{entry_where}.skills"),
+        )
+    return profiles
+
+
+def _parse_catalog_packs(raw_packs: dict[str, object], where: str) -> dict[str, CatalogPackEntry]:
+    packs: dict[str, CatalogPackEntry] = {}
+    for pack_name, raw_pack in raw_packs.items():
+        if PACK_ITEM_RE.fullmatch(pack_name) is None:
+            raise ConfigError(
+                f"{where} [packs]: invalid pack identifier `{pack_name}` "
+                "(expected lowercase kebab-case)"
+            )
+        pack_where = f"{where} [packs.{pack_name}]"
+        pack_table = _table(raw_pack, pack_where)
+        _check_keys(pack_table, CATALOG_PACK_KEYS, pack_where)
+        packs[pack_name] = CatalogPackEntry(
+            name=pack_name,
+            category=_str(pack_table.get("category"), f"{pack_where}.category"),
+        )
+    return packs
+
+
+def _parse_catalog_skills(raw_skills: dict[str, object], where: str) -> dict[str, SkillEntry]:
+    skills: dict[str, SkillEntry] = {}
+    for slug, raw_skill in raw_skills.items():
+        if PACK_ITEM_RE.fullmatch(slug) is None:
+            raise ConfigError(
+                f"{where} [skills]: invalid skill slug `{slug}` (expected lowercase kebab-case)"
+            )
+        skill_where = f"{where} [skills.{slug}]"
+        skill_table = _table(raw_skill, skill_where)
+        _check_keys(skill_table, CATALOG_SKILL_KEYS, skill_where)
+        regime = _str(skill_table.get("regime"), f"{skill_where}.regime")
+        if regime not in SKILL_REGIMES:
+            raise ConfigError(
+                f"{skill_where}.regime must be one of {', '.join(SKILL_REGIMES)}; got `{regime}`"
+            )
+        raw_min = skill_table.get("min_profile", 1)
+        if (
+            isinstance(raw_min, bool)
+            or not isinstance(raw_min, int)
+            or raw_min not in VALID_PROFILES
+        ):
+            raise ConfigError(f"{skill_where}.min_profile must be 1, 2 or 3")
+        group = _str(skill_table["group"], f"{skill_where}.group") if "group" in skill_table else ""
+        tags = _unique_str_list(skill_table.get("tags", []), f"{skill_where}.tags")
+        detect_hints = _unique_str_list(
+            skill_table.get("detect_hints", []), f"{skill_where}.detect_hints"
+        )
+        skills[slug] = SkillEntry(
+            name=slug,
+            regime=regime,
+            min_profile=raw_min,
+            group=group,
+            requires_skills=_kebab_list(
+                skill_table.get("requires_skills", []), f"{skill_where}.requires_skills"
+            ),
+            composes_with=_kebab_list(
+                skill_table.get("composes_with", []), f"{skill_where}.composes_with"
+            ),
+            tags=tags,
+            detect_hints=detect_hints,
+        )
+    return skills
+
+
+def load_catalog(root: Path = REPO_ROOT) -> Catalog:
+    """Read and validate harness/catalog.toml under `root`."""
+    manifest = root / CATALOG_RELATIVE
+    if not manifest.is_file():
+        raise ConfigError(f"{manifest.as_posix()} does not exist")
+    data = _read(manifest)
+    where = "harness/catalog.toml"
+    _check_keys(data, CATALOG_TOP_KEYS, where)
+    profiles = _parse_catalog_profiles(
+        _table(data.get("profiles", {}), f"{where} [profiles]"), where
+    )
+    packs = _parse_catalog_packs(_table(data.get("packs", {}), f"{where} [packs]"), where)
+    skills = _parse_catalog_skills(_table(data.get("skills", {}), f"{where} [skills]"), where)
+    return Catalog(profiles=profiles, packs=packs, skills=skills)
