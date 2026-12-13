@@ -25,6 +25,14 @@ Todo cookie de sessão emitido pelo BFF deve adotar:
 - **`HttpOnly`** obrigatório (inacessível a `document.cookie`).
 - **`SameSite=Lax`** (ou `Strict` quando não houver redirecionamento de entrada OIDC na mesma requisição).
 
+### Condição de Contorno: Firebase Hosting (Rewrite de CDN)
+
+Quando o BFF operar atrás de rewrites da CDN do Firebase Hosting (que descarta todos os cookies de requisição exceto `__session`), adote obrigatoriamente:
+
+- Nome exato **`__session`** preservando semântica estrita *host-only* (`Path=/`, ausência de atributo `Domain`, `HttpOnly`, `Secure` e `SameSite=Lax`).
+- `Cache-Control: private, no-store` em todas as respostas `/api/**` para impedir cache indevido de sessões ou dados autenticados na borda.
+- Validação *fail-closed* de `X-Forwarded-Host` contra `ALLOWED_PUBLIC_HOSTS` e `PUBLIC_ORIGIN` fixo no backend.
+
 ## Proteção CSRF, Rotação e Encerramento
 
 - Rotas de mutação (`POST`, `PUT`, `PATCH`, `DELETE`) autenticadas por cookie exigem proteção contra CSRF: validação estrita de `Origin`/`Referer`, cabeçalhos customizados ou token anti-CSRF sincronizado por sessão, além de bloqueio CORS sem curinga (`*`) com `credentials: true`.

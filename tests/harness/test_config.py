@@ -915,3 +915,36 @@ def test_parse_accepts_optional_profile_and_skills() -> None:
 def test_parse_rejects_invalid_profile_and_skills(bad_data: dict[str, object], match: str) -> None:
     with pytest.raises(ConfigError, match=match):
         config.parse(bad_data)
+
+
+def test_config_loads_determinism_scan_settings(tmp_path: Path) -> None:
+    default_cfg = config.load(write(tmp_path / "default", VALID))
+    assert default_cfg.determinism == config.ScanSettings()
+
+    text = (
+        '[determinism]\ninclude = ["api/tests/**/*.py"]\n'
+        'exempt_paths = ["api/tests/integration_pg/"]\n'
+    )
+    cfg = config.load(write(tmp_path / "custom", text))
+
+    assert cfg.determinism == config.ScanSettings(
+        include=("api/tests/**/*.py",),
+        exempt_paths=("api/tests/integration_pg/",),
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ('[determinism]\nunknown = ["x"]\n', "unknown key"),
+        ('[determinism]\ninclude = "api/tests/**/*.py"\n', r"determinism\.include"),
+        ("[determinism]\nexempt_paths = [123]\n", r"determinism\.exempt_paths"),
+        ('[determinism]\ninclude = [""]\n', r"determinism\.include"),
+        ('determinism = "bad"\n', "determinism must be a table"),
+    ],
+)
+def test_config_rejects_invalid_determinism_section(
+    tmp_path: Path, body: str, message: str
+) -> None:
+    with pytest.raises(ConfigError, match=message):
+        config.load(write(tmp_path, body))

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import audit_deps
 import check_test_determinism
+import config
 import pytest
 import verificar_comentarios
 from audit_deps import FAIL_BANNER, OK_BANNER, Completed, audit
@@ -247,6 +248,109 @@ def test_determinism_ignores_nested_git_worktrees_and_repos(tmp_path: Path) -> N
     write(nested_wt / "test_bad2.py", NON_DETERMINISTIC)
 
     assert check_test_determinism.main([], tmp_path) == 0
+
+
+def test_determinism_reads_harness_toml_include_and_exempt_paths(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(
+        tmp_path / "harness.toml",
+        '[project]\nname = "demo"\n\n[determinism]\n'
+        'include = ["api/tests/**/*.py"]\n'
+        'exempt_paths = ["api/tests/integration_pg/"]\n',
+    )
+    write(tmp_path / "api" / "tests" / "test_root_clean.py", DETERMINISTIC)
+    write(tmp_path / "api" / "tests" / "unit" / "test_clean.py", DETERMINISTIC)
+    write(tmp_path / "api" / "tests" / "integration_pg" / "test_db.py", NON_DETERMINISTIC)
+    write(tmp_path / "other" / "test_outside.py", NON_DETERMINISTIC)
+    write(tmp_path / "api" / "tests" / ".venv" / "test_ignored.py", NON_DETERMINISTIC)
+    nested_wt = tmp_path / "api" / "tests" / "subwt"
+    nested_wt.mkdir(parents=True)
+    (nested_wt / ".git").write_text("gitdir: ../.git/worktrees/subwt\n", encoding="utf-8")
+    write(nested_wt / "test_nested.py", NON_DETERMINISTIC)
+
+    assert check_test_determinism.main([], tmp_path) == 0
+
+    write(tmp_path / "api" / "tests" / "unit" / "test_dirty.py", NON_DETERMINISTIC)
+    capsys.readouterr()
+    code = check_test_determinism.main([], tmp_path)
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "api/tests/unit/test_dirty.py" in out
+    assert "integration_pg" not in out
+    assert "other/test_outside.py" not in out
+
+    write(
+        tmp_path / "harness.toml",
+        '[project]\nname = "demo"\n\n[determinism]\ninclude = ["missing/**/*.py"]\n',
+    )
+    capsys.readouterr()
+    assert check_test_determinism.main([], tmp_path) == 0
+    assert (
+        "TEST DETERMINISM PASSED: 0 file(s) matched [determinism] include."
+        in capsys.readouterr().out
+    )
+
+
+def test_determinism_explicit_paths_skip_include_but_keep_exemptions(tmp_path: Path) -> None:
+    write(
+        tmp_path / "harness.toml",
+        '[project]\nname = "demo"\n\n[determinism]\n'
+        'include = ["api/tests/**/*.py"]\n'
+        'exempt_paths = ["api/tests/integration_pg/"]\n',
+    )
+    write(tmp_path / "other" / "test_outside.py", NON_DETERMINISTIC)
+    write(tmp_path / "api" / "tests" / "integration_pg" / "test_db.py", NON_DETERMINISTIC)
+
+    assert check_test_determinism.main(["other/test_outside.py"], tmp_path) == 1
+    assert check_test_determinism.main(["api/tests/integration_pg"], tmp_path) == 0
+    assert (
+        check_test_determinism.main(["other/test_outside.py", "--exclude", "other/*"], tmp_path)
+        == 0
+    )
+
+
+def test_determinism_empty_include_falls_back_to_tests_with_exempt_paths(tmp_path: Path) -> None:
+    write(
+        tmp_path / "harness.toml",
+        '[project]\nname = "demo"\n\n[determinism]\n'
+        "include = []\n"
+        'exempt_paths = ["tests/integration_pg/"]\n',
+    )
+    write(tmp_path / "tests" / "test_clean.py", DETERMINISTIC)
+    write(tmp_path / "tests" / "integration_pg" / "test_db.py", NON_DETERMINISTIC)
+
+    assert check_test_determinism.main([], tmp_path) == 0
+
+    write(tmp_path / "tests" / "test_dirty.py", NON_DETERMINISTIC)
+    assert check_test_determinism.main([], tmp_path) == 1
+
+
+@pytest.mark.parametrize(
+    "raw_config",
+    [
+        "[determinism]\ninclude = [\n",
+        'determinism = "x"\n',
+        '[determinism]\nunknown = ["x"]\n',
+        '[determinism]\ninclude = "api/tests/**/*.py"\n',
+        '[determinism]\ninclude = [""]\n',
+    ],
+)
+def test_determinism_invalid_config_exits_2(
+    tmp_path: Path, raw_config: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(tmp_path / "harness.toml", raw_config)
+
+    assert check_test_determinism.main([], tmp_path) == 2
+    assert "HARNESS CONFIG INVALID" in capsys.readouterr().out
+
+
+def test_python_pack_determinism_gate_matches_nested_tests() -> None:
+    pack = config.load_pack(config.REPO_ROOT, "python")
+    gate = next(g for g in pack.gates if g.name == "py-determinism")
+
+    assert gate.requires_glob == "**/test_*.py"
+    assert gate.fast is True
 
 
 # verificar_comentarios

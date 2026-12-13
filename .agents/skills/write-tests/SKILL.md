@@ -18,7 +18,7 @@ Código novo sem cobertura, critério de aceite sem teste, bug corrigido que pre
 3. **Dados sintéticos e mínimos.** Nunca dado real de produção ou PII em fixture versionada; segredos fictícios montados em tempo de execução.
 4. **Tabelas de casos.** Use `pytest.mark.parametrize` (ou o equivalente da stack) em vez de copiar testes.
 5. **Casos de borda.** Vazio, nulo, duplicado, tipo errado, limite numérico e entrada inválida (que deve falhar de forma explícita, não devolver vazio).
-6. **Isolamento.** Arquivos só em `tmp_path`; rede, relógio e processos substituídos por fakes ou `monkeypatch`; nenhum `sleep` real; nenhum teste depende de outro.
+6. **Isolamento.** Arquivos só em `tmp_path`; rede, relógio e processos substituídos por fakes ou `monkeypatch`; nenhum `sleep` real; nenhum teste depende de outro. Em suítes Python com banco containerizado, filtre a execução padrão via `addopts = "-q -m 'not integration_db and not live'"` e rode `uv run pytest -m integration_db` no CI; para `pytest-asyncio >= 1.0`, defina `asyncio_default_fixture_loop_scope = "session"` e `asyncio_default_test_loop_scope = "session"` e sincronize disputas de lock em conexões distintas com `asyncio.Event`, proibindo `time.sleep` e `asyncio.sleep` arbitrários.
 7. **Asserção estável.** Sem contagem absoluta que cresce com a carga, horário corrente ou ordem não garantida.
 8. **Ver falhar.** Em teste novo para comportamento existente, quebre o código temporariamente, confirme que o teste acusa e desfaça a quebra. Teste que nunca falhou não prova nada.
 9. **Exceções explícitas.** `skip`, `xfail`, `# noqa` ou `# type: ignore` só com justificativa escrita (motivo concreto e referência a issue ou ADR).

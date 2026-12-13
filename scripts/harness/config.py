@@ -64,6 +64,7 @@ TOP_LEVEL_KEYS = frozenset(
         "untrusted",
         "code_risks",
         "comments",
+        "determinism",
         "controls",
         "gates",
         "agents",
@@ -159,6 +160,7 @@ class HarnessConfig:
     untrusted: ScanSettings = ScanSettings()
     code_risks: ScanSettings = ScanSettings()
     comments: ScanSettings = ScanSettings()
+    determinism: ScanSettings = ScanSettings()
     controls: ControlsBaseline = ControlsBaseline()
     core_required_gates: tuple[str, ...] = ()
     agents_allow_override: tuple[str, ...] = ()
@@ -538,6 +540,7 @@ def parse(data: dict[str, object]) -> HarnessConfig:
         untrusted=_parse_scan(data.get("untrusted", {}), "untrusted"),
         code_risks=_parse_scan(data.get("code_risks", {}), "code_risks"),
         comments=_parse_scan(data.get("comments", {}), "comments"),
+        determinism=_parse_scan(data.get("determinism", {}), "determinism"),
         controls=_parse_controls(data.get("controls", {}), "controls"),
         agents_allow_override=agents_allow_override,
         init_skip_templates=init_skip_templates,

@@ -20,6 +20,7 @@ description: "Convenções de testes automatizados ao criar ou editar arquivos d
 - Injete dependências (cliente HTTP, relógio, executor de processos) e passe fakes, ou use `monkeypatch`.
 - Fixe semente de aleatoriedade e fuso horário quando o comportamento depender deles.
 - Testes com rede real ficam marcados (por exemplo `@pytest.mark.live`), fora da execução padrão e do `verify`.
+- Isole declarativamente por marker ou diretório excluído as suítes de rede externa (`live`), serviços containerizados locais (`integration_db`) e navegador (`e2e/`), mantendo o `verify` local 100% offline sem recorrer a `skip` silencioso.
 
 ## Arquivos e Fixtures
 

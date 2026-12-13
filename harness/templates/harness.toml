@@ -30,3 +30,7 @@ exempt_paths = []
 [comments]
 include = ["src/**", "tests/**"]
 exempt_paths = ["tests/fixtures/"]
+
+[determinism]
+include = []
+exempt_paths = []

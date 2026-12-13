@@ -60,7 +60,7 @@ hint = "Injete relogio, agendador e sondador de processos falsos nos testes em v
 group = "stack"
 fast = true
 timeout = 120
-requires_glob = "tests/**/*.py"
+requires_glob = "**/test_*.py"
 
 [[gates]]
 name = "py-comments"

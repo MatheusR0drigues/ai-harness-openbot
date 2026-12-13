@@ -1325,3 +1325,59 @@ def test_dataops_ci_cd_and_universal_pipeline_ci_cd() -> None:
         )
         == []
     )
+
+
+def test_testing_rule_documents_isolated_suites_without_domain_leaks() -> None:
+    path = ROOT / "plugin" / "rules" / "testing.md"
+    assert path.stat().st_size < 24_000
+    text = path.read_text(encoding="utf-8")
+
+    assert missing_terms(text, ("live", "integration_db", "e2e/")) == []
+    assert "pytest-asyncio" not in text.lower()
+
+
+def test_python_rule_and_write_tests_cover_integration_db_and_pytest_asyncio() -> None:
+    targets = (
+        ROOT / "harness" / "packs" / "python" / "rules" / "python.md",
+        PLUGIN / "skills" / "write-tests" / "SKILL.md",
+    )
+    assert targets[0].stat().st_size < 24_000
+    required = (
+        "integration_db",
+        "not integration_db and not live",
+        "uv run pytest -m integration_db",
+        "pytest-asyncio",
+        "asyncio_default_fixture_loop_scope",
+        "asyncio_default_test_loop_scope",
+        "asyncio.Event",
+        "asyncio.sleep",
+    )
+    for target in targets:
+        text = target.read_text(encoding="utf-8")
+        assert missing_terms(text, required) == [], f"{target.name} missing terms"
+
+
+def test_web_bff_rule_and_auth_skill_cover_firebase_session_boundary() -> None:
+    targets = (
+        ROOT / "harness" / "packs" / "web-bff" / "rules" / "web-bff.md",
+        PLUGIN / "skills" / "auth-bff-oauth" / "SKILL.md",
+    )
+    assert targets[0].stat().st_size < 24_000
+    required = (
+        "__Host-",
+        "__session",
+        "Firebase Hosting",
+        "Path=/",
+        "Domain",
+        "HttpOnly",
+        "Secure",
+        "SameSite=Lax",
+        "Cache-Control: private, no-store",
+        "/api/**",
+        "X-Forwarded-Host",
+        "ALLOWED_PUBLIC_HOSTS",
+        "PUBLIC_ORIGIN",
+    )
+    for target in targets:
+        text = target.read_text(encoding="utf-8")
+        assert missing_terms(text, required) == [], f"{target.name} missing terms"

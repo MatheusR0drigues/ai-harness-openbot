@@ -67,6 +67,8 @@ regras; o restante é responsabilidade de quem escreve e de quem revisa.
   `time.sleep` e sem consultar processos reais (`psutil`). Injete relógio, agendador e sondador
   falsos. Exceção comprovada: `# determinism: allow` na própria linha.
 - Testes não acessam a rede; injete o executor (`runner`) ou o cliente HTTP falso.
+- Isole suítes containerizadas e externas em `[tool.pytest.ini_options]` com `addopts = "-q -m 'not integration_db and not live'"`, rodando `uv run pytest -m integration_db` em etapa dedicada de CI; em monorepos, configure `[determinism]` (`include` e `exempt_paths`) em `harness.toml`.
+- Em `pytest-asyncio >= 1.0`, declare explicitamente `asyncio_default_fixture_loop_scope = "session"` e `asyncio_default_test_loop_scope = "session"`; sincronize disputas concorrentes de lock em conexões distintas com `asyncio.Event`, proibindo `time.sleep` e `asyncio.sleep` arbitrários.
 - Correção de bug começa por um teste de regressão que falha antes da correção.
 - Nunca marque `skip`, afrouxe asserções ou apague testes para fazer um gate passar.
 
