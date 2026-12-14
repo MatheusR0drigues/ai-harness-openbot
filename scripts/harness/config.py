@@ -34,6 +34,7 @@ SUPPORTED_PACKS = frozenset(
         "ai-engineering",
         "github",
         "chatbot-agents",
+        "api-contracts",
     }
 )
 CORE_AGENT_NAMES = frozenset(
@@ -69,6 +70,7 @@ TOP_LEVEL_KEYS = frozenset(
         "gates",
         "agents",
         "init",
+        "ecosystem",
     }
 )
 PROJECT_KEYS = frozenset({"name", "profile"})
@@ -77,6 +79,9 @@ SKILLS_KEYS = frozenset({"enabled"})
 AGENTS_KEYS = frozenset({"allow_override"})
 INIT_KEYS = frozenset({"skip_templates"})
 INIT_TEMPLATE_NAMES = ("anti-patterns", "product", "structure", "tech")
+ECOSYSTEM_KEYS = frozenset({"name", "role", "peers", "contracts"})
+ECOSYSTEM_ROLES = ("producer", "consumer", "peer")
+CONTRACT_PREFIXES = ("contracts/", "schemas/")
 SECRETS_KEYS = frozenset({"extra_patterns", "exempt_paths", "safe_values", "safe_value_patterns"})
 SCAN_KEYS = frozenset({"include", "exempt_paths"})
 CONTROLS_KEYS = frozenset({"required_gates", "required_guards"})
@@ -147,6 +152,16 @@ class ControlsBaseline:
 
 
 @dataclass(frozen=True, slots=True)
+class EcosystemSettings:
+    """Declarative multi-repo topology and contract paths read from [ecosystem]."""
+
+    name: str = ""
+    role: str = ""
+    peers: tuple[str, ...] = ()
+    contracts: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class HarnessConfig:
     project_name: str
     exempt_paths: tuple[str, ...]
@@ -165,6 +180,7 @@ class HarnessConfig:
     core_required_gates: tuple[str, ...] = ()
     agents_allow_override: tuple[str, ...] = ()
     init_skip_templates: tuple[str, ...] = ()
+    ecosystem: EcosystemSettings = EcosystemSettings()
 
 
 @dataclass(frozen=True, slots=True)
@@ -504,6 +520,68 @@ def agent_overrides(root: Path) -> tuple[str, ...]:
     return tuple(item for item in cast(list[object], raw) if isinstance(item, str))
 
 
+def _parse_contract_paths(value: object, where: str) -> tuple[str, ...]:
+    items = _str_list(value, where, allow_empty=True)
+    cleaned: list[str] = []
+    for index, raw in enumerate(items):
+        item_where = f"{where}[{index}]"
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+            raise ConfigError(
+                f"{item_where}: contract path `{raw!r}` must not contain control characters"
+            )
+        if "\\" in raw or raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
+            raise ConfigError(
+                f"{item_where}: contract path `{raw}` must be a relative POSIX path "
+                "under `contracts/` or `schemas/`"
+            )
+        parts = raw.split("/")
+        if any(part in ("", ".", "..") for part in parts):
+            raise ConfigError(
+                f"{item_where}: contract path `{raw}` must not contain empty, `.` or `..` segments"
+            )
+        if not raw.startswith(CONTRACT_PREFIXES):
+            raise ConfigError(
+                f"{item_where}: contract path `{raw}` must start with `contracts/` or `schemas/`"
+            )
+        if raw not in cleaned:
+            cleaned.append(raw)
+    return tuple(cleaned)
+
+
+def _parse_ecosystem(value: object) -> EcosystemSettings:
+    if value is None:
+        return EcosystemSettings()
+    table = _table(value, "ecosystem")
+    _check_keys(table, ECOSYSTEM_KEYS, "ecosystem")
+    if not table:
+        return EcosystemSettings()
+
+    name = ""
+    if "name" in table:
+        name = _str(table["name"], "ecosystem.name")
+        if PACK_ITEM_RE.fullmatch(name) is None:
+            raise ConfigError(
+                f"ecosystem.name: invalid identifier `{name}` (expected lowercase kebab-case)"
+            )
+
+    peers = _kebab_list(table.get("peers", []), "ecosystem.peers")
+    contracts = _parse_contract_paths(table.get("contracts", []), "ecosystem.contracts")
+
+    role = ""
+    if "role" in table:
+        role = _str(table["role"], "ecosystem.role")
+        if role not in ECOSYSTEM_ROLES:
+            raise ConfigError(
+                f"ecosystem.role must be one of {', '.join(ECOSYSTEM_ROLES)}; got `{role}`"
+            )
+    elif name or peers or contracts:
+        raise ConfigError(
+            "ecosystem.role is required when [ecosystem] declares name, peers or contracts"
+        )
+
+    return EcosystemSettings(name=name, role=role, peers=peers, contracts=contracts)
+
+
 def parse(data: dict[str, object]) -> HarnessConfig:
     _check_keys(data, TOP_LEVEL_KEYS, "harness.toml")
     project = _table(data.get("project", {}), "project")
@@ -544,6 +622,7 @@ def parse(data: dict[str, object]) -> HarnessConfig:
         controls=_parse_controls(data.get("controls", {}), "controls"),
         agents_allow_override=agents_allow_override,
         init_skip_templates=init_skip_templates,
+        ecosystem=_parse_ecosystem(data.get("ecosystem")),
     )
 
 

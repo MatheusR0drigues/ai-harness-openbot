@@ -1,0 +1,19 @@
+# Pack api-contracts: contratos inter-servicos JSON Schema Draft 2020-12, OpenAPI 3.1 e digests SHA-256.
+#
+# Habilite com `[packs] enabled = ["api-contracts"]` em harness.toml
+# (ou `cli.py init --packs api-contracts`).
+
+[pack]
+name = "api-contracts"
+description = "Contratos inter-servicos e cross-repo com JSON Schema Draft 2020-12, OpenAPI 3.1 contract-first e verificacao deterministica de digests SHA-256."
+rules = ["rules/api-contracts.md"]
+skills = ["json-schema-cross-repo", "openapi-contract-first", "cross-repo-handoff"]
+
+[[gates]]
+name = "contract-hashes"
+command = ["python", "harness/packs/api-contracts/scripts/check_contract_hashes.py"]
+hint = "Sincronize os esquemas em contracts/ com os sidecars .sha256 correspondentes (no produtor, atualize com `python harness/packs/api-contracts/scripts/check_contract_hashes.py --write`)."
+group = "stack"
+fast = true
+timeout = 120
+requires_glob = "contracts/**/*.sha256"

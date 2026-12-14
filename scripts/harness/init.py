@@ -86,7 +86,7 @@ PACKS_PLACEHOLDER = re.compile(r"(?m)^enabled = \[\]$")
 USAGE = (
     "usage: cli.py init [--target PATH] [--profile 1|2|3] "
     "[--packs python,node,web-ui,web-bff,research-guard,data-engineering,data-contracts,"
-    "bi-pbip,terraform,azure-cloud,ai-engineering,github,chatbot-agents] "
+    "api-contracts,bi-pbip,terraform,azure-cloud,ai-engineering,github,chatbot-agents] "
     "[--skills CSV] [--exclude-skills CSV] [--sync-config] "
     "[--catalog | --recommend] [--json] [--dry-run] [--force]"
 )

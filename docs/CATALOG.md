@@ -17,7 +17,7 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 
 ---
 
-## Packs Coesos (`13`)
+## Packs Coesos (`14`)
 
 ### Categoria `stack` (`6`)
 
@@ -36,12 +36,13 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 | :--- | :--- | :--- | :--- | :--- |
 | `research-guard` | `research-policy.md` | — | — | Hook `PreToolUse` (`research_guard.py`) restringindo consulta externa a `docs/` e `<alvo>/docs/links.txt`. |
 
-### Categoria `domain` (`5`)
+### Categoria `domain` (`6`)
 
 | Pack | Regras | Skills | Agentes | Gates / Hooks |
 | :--- | :--- | :--- | :--- | :--- |
 | `data-engineering` | `data-engineering.md` | `medallion-lakeflow`, `spark-delta-optimization` | `databricks-architect` | Gate: `spark-antipatterns` (AST PySpark/Delta). |
 | `data-contracts` | — | `data-contracts-odcs`, `schema-drift-gatekeeper` | — | Sem gates; contratos ODCS declarativos e prevenção de *schema drift*. |
+| `api-contracts` | `api-contracts.md` | `json-schema-cross-repo`, `openapi-contract-first`, `cross-repo-handoff` | — | Gate: `contract-hashes` (sidecars `.sha256` normalizados em LF). |
 | `bi-pbip` | `bi-pbip.md` | `powerbi-pbip-tmdl`, `dataviz-accessibility-darkmode` | `powerbi-architect` | Gate: `pbip-sanity` (estrutura PBIR/`$schema`, DAX/BPA, indentação TMDL e PII). |
 | `ai-engineering` | — | `mcp-governance`, `secure-rag-design` | `claude-architect` | Sem gates; governança MCP e arquitetura RAG segura. |
 | `chatbot-agents` | `chatbot-agents.md` | `chatbot-context-memory`, `chatbot-agent-loop`, `chatbot-protocols-hitl`, `chatbot-evals-llmops`, `mcp-governance`, `secure-rag-design` | — | Sem gates; *context engineering*, loop durável, protocolos MCP/AG-UI, CaMeL e evals `pass^k`. |
@@ -54,7 +55,7 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 
 ---
 
-## Skills do Catálogo (`36` em `plugin/skills/`)
+## Skills do Catálogo (`41` em `plugin/skills/`)
 
 ### Regime `core` (`6` universais)
 
@@ -75,7 +76,7 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 | `pr-impact-analysis` | `profile` | `2` | `review`, `spec-driven` | Análise de raio de impacto, contratos quebrados e riscos operacionais. |
 | `create-specialist` | `profile` | `3` | `repo-map`, `mcp-governance` | Criação padronizada de subagentes especialistas somente leitura (`<dominio>-architect`). |
 
-### Regime `constellation` (`16`, vinculadas a packs)
+### Regime `constellation` (`19`, vinculadas a packs)
 
 | Skill | Regime | `min_profile` | `group` | `requires_skills` | Compõe com | Propósito |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -94,9 +95,12 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 | `chatbot-agent-loop` | `constellation` | `2` | `chatbot-agents` | — | `chatbot-context-memory`, `chatbot-protocols-hitl`, `resilience-patterns` | Orquestração durável, handoffs tipados, detecção de doom loops e Cascade Routing. |
 | `chatbot-protocols-hitl` | `constellation` | `2` | `chatbot-agents` | `mcp-governance` | `chatbot-agent-loop`, `chatbot-evals-llmops` | Protocolos MCP/AG-UI/A2A, isolamento CaMeL e Human-in-the-Loop graduado por risco. |
 | `chatbot-evals-llmops` | `constellation` | `2` | `chatbot-agents` | — | `chatbot-agent-loop`, `write-tests` | Avaliação contínua `pass^k`, OpenTelemetry GenAI e higiene de eval harness. |
-| `pipeline-ci-cd` | `constellation` | `2` | `github` | — | `entra-fabric-oidc`, `spark-delta-optimization`, `data-contracts-odcs`, `dataops-ci-cd` | CI/CD universal no GitHub Actions com OIDC, SHA-40, concurrency e Reusable Workflows. |
+| `pipeline-ci-cd` | `constellation` | `2` | `github` | — | `entra-fabric-oidc`, `spark-delta-optimization`, `data-contracts-odcs`, `dataops-ci-cd` | CI/CD universal no GitHub Actions com OIDC, SHA-40, concurrency, GitHub App cross-repo e canários. |
+| `json-schema-cross-repo` | `constellation` | `2` | `api-contracts` | — | `openapi-contract-first`, `cross-repo-handoff`, `write-tests` | Produtor estrito Draft 2020-12 (`FormatChecker` RFC 3339), consumidor tolerante sem Ajv no bundle CSP e `.sha256`. |
+| `openapi-contract-first` | `constellation` | `2` | `api-contracts` | — | `json-schema-cross-repo`, `modular-monolith-bff`, `cross-repo-handoff` | Exportação determinística offline OpenAPI 3.1, `openapi-typescript`, zero drift, `openapi-fetch` e `openapi-msw`. |
+| `cross-repo-handoff` | `constellation` | `2` | `api-contracts` | — | `spec-driven`, `pr-impact-analysis`, `git-worktree-flow`, `json-schema-cross-repo` | Mapa frio (<= 1024 tokens), Handoff Brief extrativo (<= 1500 tokens), ordem Producer-First e isolamento por repositório. |
 
-### Regime `standalone` (`10`, avulsas via `--skills`)
+### Regime `standalone` (`12`, avulsas via `--skills`)
 
 | Skill | Regime | `min_profile` | Compõe com | Propósito |
 | :--- | :--- | :--- | :--- | :--- |
@@ -110,6 +114,8 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 | `responsible-scraping` | `standalone` | `1` | `resilience-patterns`, `write-tests` | Coleta web responsável: `robots.txt` (RFC 9309), minimização LGPD, backoff e higiene. |
 | `mcp-governance` | `standalone` | `2` | `chatbot-protocols-hitl`, `secure-rag-design` | Governança OWASP MCP (`MCP03`, `MCP09`, `MCP10`): fixação exata e escopo mínimo. |
 | `secure-rag-design` | `standalone` | `2` | `mcp-governance`, `vault-graph-rag`, `chatbot-context-memory` | RAG seguro (`LLM01`, `LLM02`, `LLM08`): Authorization-First Retrieval e segregação de índices. |
+| `postgres-ci-integration` | `standalone` | `2` | `write-tests`, `pipeline-ci-cd`, `secure-rag-design`, `resilience-patterns` | PostgreSQL/pgvector em `tmpfs` (`fsync=off`), Alembic completo (`VARCHAR(32)`), Outbox lease fencing e Neon condicional. |
+| `playwright-edge-synthetic` | `standalone` | `2` | `verify-app`, `auth-bff-oauth`, `pipeline-ci-cd` | `bypassCSP: false`, `page.clock` para `AbortController`, `tsconfig.e2e.json`, `APIRequestContext` e `@smoke` sintético. |
 
 ### Regime `meta` (`1`, usada no onboarding e não projetada em repositórios consumidores)
 

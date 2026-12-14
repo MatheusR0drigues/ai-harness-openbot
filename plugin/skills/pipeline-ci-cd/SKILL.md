@@ -28,3 +28,11 @@ Padrão agnóstico de stack para pipelines de integração e entrega contínua n
 - **Controle de `concurrency`:** use `cancel-in-progress: true` em workflows de Pull Request para cancelar execuções obsoletas e economizar runners; exija `cancel-in-progress: false` em jobs de deploy (`staging`/`prod`) para evitar estado parcial corrompido.
 - **GitHub Environments:** proteja promoções para `staging` e `prod` com revisores obrigatórios (*required reviewers*) e restrições de branch/tag.
 - **Reusable Workflows e Composite Actions:** centralize lógica compartilhada de build, lint, segurança e deploy em `workflow_call` ou `.github/actions/*/action.yml` em vez de duplicar YAML entre repositórios.
+
+## Orquestração Cross-Repo, Canários Zero-Tráfego e Canais de Preview
+
+- **Tokens efêmeros via GitHub App (`actions/create-github-app-token`):** o `GITHUB_TOKEN` padrão não dispara workflows subsequentes por proteção anti-loop. Em fluxos cross-repo (`repository_dispatch` ou abertura automatizada de PR de sincronização de contratos), emita um token efêmero de GitHub App com escopo mínimo por repositório (`contents: write`, `pull-requests: write`).
+- **Gate síncrono de contrato do consumidor:** em PRs do repositório produtor que alterem `contracts/`, execute de forma síncrona a suíte de validação de contrato do consumidor antes do merge para bloquear quebras silenciosas.
+- **Canários zero-tráfego e canais de preview:**
+  - Promova revisões em duas etapas com `gcloud run deploy --no-traffic --tag=canary`; quando o serviço validar hosts via `TrustedHostMiddleware`, envie o cabeçalho `X-Forwarded-Host` nos *smoke tests* da revisão canário antes de rotear tráfego de produção.
+  - Em canais de preview via API REST do Firebase Hosting, clone integralmente `config.headers` (CSP e HSTS) para que o ambiente de preview mantenha paridade estrita com a borda de produção.

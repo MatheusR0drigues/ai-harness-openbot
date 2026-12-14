@@ -71,6 +71,7 @@ PACK_EVAL_ORDER = (
     "research-guard",
     "data-engineering",
     "data-contracts",
+    "api-contracts",
     "bi-pbip",
     "ai-engineering",
     "chatbot-agents",
@@ -427,7 +428,8 @@ def _detect_packs(signals: _TargetSignals) -> dict[str, str]:
         f
         for f in signals.rel_files
         if (f.startswith("contracts/") or f.startswith("schemas/"))
-        and f.lower().endswith((".yaml", ".yml", ".json"))
+        and f.lower().endswith((".yaml", ".yml"))
+        and Path(f).name.lower() not in ("openapi.yaml", "openapi.yml")
     )
     contract_dep = _has_dep(signals, DATA_CONTRACT_DEPS)
     if contract_files:
@@ -440,6 +442,25 @@ def _detect_packs(signals: _TargetSignals) -> dict[str, str]:
             if tok is not None:
                 detected["data-contracts"] = f"Detected `{tok}` in `{rel_file}`"
                 break
+
+    api_contract_files = sorted(
+        f
+        for f in signals.rel_files
+        if (f.startswith("contracts/") and f.lower().endswith((".sha256", ".schema.json")))
+        or f.lower()
+        in (
+            "openapi.json",
+            "openapi.yaml",
+            "contracts/openapi.json",
+            "contracts/openapi.yaml",
+            "api/openapi.json",
+            "api/openapi.yaml",
+        )
+    )
+    if api_contract_files:
+        detected["api-contracts"] = f"Detected API contract files ({api_contract_files[0]})"
+    elif "openapi-typescript" in signals.dependencies:
+        detected["api-contracts"] = "Detected dependency `openapi-typescript`"
 
     pbip_files = sorted(
         f for f in signals.rel_files if f.lower().endswith((".pbip", ".pbir", ".tmdl"))

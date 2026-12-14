@@ -612,6 +612,7 @@ def test_new_packs_ai_engineering_and_github() -> None:
             "ai-engineering",
             "github",
             "chatbot-agents",
+            "api-contracts",
         }
     )
     expected_core_agents = frozenset(
@@ -833,11 +834,11 @@ def test_load_catalog_validates_canonical_manifest() -> None:
         "pr-impact-analysis",
         "create-specialist",
     )
-    assert len(config.SUPPORTED_PACKS) == 13
+    assert len(config.SUPPORTED_PACKS) == 14
     assert set(catalog.packs) == config.SUPPORTED_PACKS
 
     skill_dirs = {p.name for p in (config.REPO_ROOT / "plugin" / "skills").iterdir() if p.is_dir()}
-    assert len(skill_dirs) == 36
+    assert len(skill_dirs) == 41
     assert set(catalog.skills) == skill_dirs
 
     core_skills = {k for k, v in catalog.skills.items() if v.regime == "core"}
@@ -946,5 +947,45 @@ def test_config_loads_determinism_scan_settings(tmp_path: Path) -> None:
 def test_config_rejects_invalid_determinism_section(
     tmp_path: Path, body: str, message: str
 ) -> None:
+    with pytest.raises(ConfigError, match=message):
+        config.load(write(tmp_path, body))
+
+
+def test_config_loads_ecosystem_settings(tmp_path: Path) -> None:
+    default_cfg = config.load(write(tmp_path / "default", VALID))
+    assert default_cfg.ecosystem == config.EcosystemSettings()
+
+    text = (
+        '[ecosystem]\nname = "catalog-service"\nrole = "producer"\n'
+        'peers = ["public-storefront", "order-worker"]\n'
+        'contracts = ["contracts/item.v1.schema.json", "schemas/openapi.json"]\n'
+    )
+    cfg = config.load(write(tmp_path / "eco", text))
+    assert cfg.ecosystem == config.EcosystemSettings(
+        name="catalog-service",
+        role="producer",
+        peers=("public-storefront", "order-worker"),
+        contracts=("contracts/item.v1.schema.json", "schemas/openapi.json"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ('[ecosystem]\nname = "catalog-service"\n', "ecosystem.role is required"),
+        ('[ecosystem]\nrole = "admin"\n', "ecosystem.role must be one of"),
+        ('[ecosystem]\nrole = "peer"\nname = "Bad_Name"\n', "ecosystem.name"),
+        ('[ecosystem]\nrole = "peer"\npeers = ["BadPeer"]\n', "ecosystem.peers"),
+        ('[ecosystem]\nrole = "producer"\ncontracts = ["/abs/path.json"]\n', "relative POSIX"),
+        (
+            '[ecosystem]\nrole = "producer"\ncontracts = ["contracts\\\\win.json"]\n',
+            "relative POSIX",
+        ),
+        ('[ecosystem]\nrole = "producer"\ncontracts = ["contracts/../x.json"]\n', r"\.\."),
+        ('[ecosystem]\nrole = "producer"\ncontracts = ["src/other.json"]\n', "must start with"),
+        ("[ecosystem]\nunknown = 1\n", "unknown key"),
+    ],
+)
+def test_config_rejects_invalid_ecosystem_section(tmp_path: Path, body: str, message: str) -> None:
     with pytest.raises(ConfigError, match=message):
         config.load(write(tmp_path, body))

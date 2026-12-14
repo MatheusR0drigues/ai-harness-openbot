@@ -501,3 +501,27 @@ def test_recommend_truncates_oversized_manifest_at_262144_bytes(tmp_path: Path) 
     assert rec.profile == 1
     assert "python" in rec.packs
     assert "data-engineering" not in rec.packs
+
+
+def test_recommend_api_contracts_and_new_standalone_skills(tmp_path: Path) -> None:
+    target = make_target(tmp_path, "contracts-pg-e2e")
+    write_files(
+        target,
+        {
+            "pyproject.toml": '[project]\nname = "api"\ndependencies = ["alembic", "pgvector"]\n',
+            "package.json": (
+                '{"devDependencies": '
+                '{"@playwright/test": "1.49.0", "openapi-typescript": "7.4.0"}}\n'
+            ),
+            "playwright.config.ts": "export default {};\n",
+            "contracts/item.v1.schema.json": '{"type": "object"}\n',
+            "contracts/item.v1.schema.sha256": "a" * 64 + "  contracts/item.v1.schema.json\n",
+        },
+    )
+
+    rec = catalog.inspect_target(REPO_ROOT, target)
+
+    assert "api-contracts" in rec.packs
+    assert "data-contracts" not in rec.packs
+    assert "postgres-ci-integration" in rec.skills
+    assert "playwright-edge-synthetic" in rec.skills

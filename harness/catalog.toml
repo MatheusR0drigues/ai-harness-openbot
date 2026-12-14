@@ -42,6 +42,9 @@ category = "domain"
 [packs.data-contracts]
 category = "domain"
 
+[packs.api-contracts]
+category = "domain"
+
 [packs.bi-pbip]
 category = "domain"
 
@@ -112,7 +115,7 @@ min_profile = 3
 composes_with = ["repo-map", "mcp-governance"]
 tags = ["agents", "specialist", "architecture"]
 
-# --- Constellation Skills (16) ---
+# --- Constellation Skills (19) ---
 
 [skills.dtcg-design-tokens]
 regime = "constellation"
@@ -228,7 +231,28 @@ group = "github"
 composes_with = ["entra-fabric-oidc", "spark-delta-optimization", "data-contracts-odcs", "dataops-ci-cd"]
 tags = ["ci-cd", "github-actions", "oidc", "dataops"]
 
-# --- Standalone Skills (10) ---
+[skills.json-schema-cross-repo]
+regime = "constellation"
+min_profile = 2
+group = "api-contracts"
+composes_with = ["openapi-contract-first", "cross-repo-handoff", "write-tests"]
+tags = ["json-schema", "contracts", "csp", "cross-repo"]
+
+[skills.openapi-contract-first]
+regime = "constellation"
+min_profile = 2
+group = "api-contracts"
+composes_with = ["json-schema-cross-repo", "modular-monolith-bff", "cross-repo-handoff"]
+tags = ["openapi", "contract-first", "typescript", "bff"]
+
+[skills.cross-repo-handoff]
+regime = "constellation"
+min_profile = 2
+group = "api-contracts"
+composes_with = ["spec-driven", "pr-impact-analysis", "git-worktree-flow", "json-schema-cross-repo"]
+tags = ["multi-repo", "handoff", "context-budget", "contracts"]
+
+# --- Standalone Skills (12) ---
 
 [skills.dataops-ci-cd]
 regime = "standalone"
@@ -299,6 +323,20 @@ min_profile = 2
 composes_with = ["mcp-governance", "vault-graph-rag", "chatbot-context-memory"]
 tags = ["rag", "security", "acl", "owasp-llm", "vector-db"]
 detect_hints = ["pgvector", "qdrant", "chromadb", "langchain", "llama-index"]
+
+[skills.postgres-ci-integration]
+regime = "standalone"
+min_profile = 2
+composes_with = ["write-tests", "pipeline-ci-cd", "secure-rag-design", "resilience-patterns"]
+tags = ["postgresql", "pgvector", "alembic", "outbox", "ci-cd"]
+detect_hints = ["alembic", "asyncpg", "psycopg", "pgvector"]
+
+[skills.playwright-edge-synthetic]
+regime = "standalone"
+min_profile = 2
+composes_with = ["verify-app", "auth-bff-oauth", "pipeline-ci-cd"]
+tags = ["playwright", "e2e", "csp", "synthetic", "bff"]
+detect_hints = ["playwright.config.ts", "@playwright/test"]
 
 # --- Meta Skills (1) ---
 

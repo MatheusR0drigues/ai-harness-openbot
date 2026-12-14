@@ -135,6 +135,11 @@ SKILLS = (
     "chatbot-agent-loop",
     "chatbot-protocols-hitl",
     "chatbot-evals-llmops",
+    "json-schema-cross-repo",
+    "openapi-contract-first",
+    "cross-repo-handoff",
+    "postgres-ci-integration",
+    "playwright-edge-synthetic",
 )
 SUBAGENTS = (
     "researcher",

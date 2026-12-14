@@ -35,6 +35,10 @@ pbip_mod = _load_script(
     "harness/packs/bi-pbip/scripts/check_pbip_sanity.py",
     "check_pbip_sanity",
 )
+contract_hashes_mod = _load_script(
+    "harness/packs/api-contracts/scripts/check_contract_hashes.py",
+    "check_contract_hashes",
+)
 
 
 def test_spark_flags_to_pandas_and_collect_without_limit() -> None:
@@ -157,6 +161,14 @@ def test_domain_pack_rules_cover_required_directives() -> None:
     assert ".tmdl" in bi_rule
     assert '"filter"' in bi_rule
 
+    api_rule = (
+        REPO_ROOT / "harness" / "packs" / "api-contracts" / "rules" / "api-contracts.md"
+    ).read_text(encoding="utf-8")
+    assert "additionalProperties: false" in api_rule
+    assert "FormatChecker" in api_rule
+    assert "script-src 'self'" in api_rule
+    assert ".sha256" in api_rule
+
 
 def test_utf8_bom_handled_by_domain_pack_scripts(tmp_path: Path) -> None:
     py_file = tmp_path / "bom_job.py"
@@ -220,6 +232,7 @@ def test_bi_pbip_gate_runs_on_thin_pbir_without_tmdl(
 PACK_SCRIPTS = [
     pytest.param("data-engineering", "check_spark_antipatterns.py", id="spark-antipatterns"),
     pytest.param("bi-pbip", "check_pbip_sanity.py", id="pbip-sanity"),
+    pytest.param("api-contracts", "check_contract_hashes.py", id="contract-hashes"),
 ]
 
 
@@ -258,6 +271,13 @@ PROJECTED_FINDINGS = [
         "Vendas.SemanticModel/definition/tables/t.tmdl",
         "table T\n measure Total = 1\n",
         id="pbip-sanity",
+    ),
+    pytest.param(
+        "api-contracts",
+        "check_contract_hashes.py",
+        "contracts/sample.v1.schema.sha256",
+        "0" * 64 + "  contracts/missing.schema.json\n",
+        id="contract-hashes",
     ),
 ]
 
@@ -307,6 +327,12 @@ BINARY_CASES = [
         "Vendas.Report/definition/visual.json",
         ('{"filters": [{"value": "' + SYNTHETIC_FILTER_EMAIL + '"}]}').encode(),
         id="pbip-sanity",
+    ),
+    pytest.param(
+        contract_hashes_mod,
+        "contracts/blob.sha256",
+        b"not-a-valid-sha256-line\n",
+        id="contract-hashes",
     ),
 ]
 
@@ -949,3 +975,83 @@ def test_pbip_utf8_output_with_accented_path_under_cp1252(tmp_path: Path) -> Non
     assert proc.returncode == 1
     assert "Métricas B2C.tmdl" in stderr_text
     assert "\ufffd" not in stdout_text + stderr_text
+
+
+def test_contract_hashes_lf_normalization_write_and_security(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    contracts = repo / "contracts"
+    contracts.mkdir(parents=True)
+    (repo / ".git").mkdir()
+
+    schema = contracts / "item.v1.schema.json"
+    schema.write_bytes(b'{\r\n  "type": "object"\r\n}\r\n')
+
+    # --write gera sidecar LF-normalizado e validacao subsequente aprova mesmo com CRLF.
+    assert contract_hashes_mod.main(["--root", str(repo), "--write"]) == 0
+    assert "CONTRACT HASHES WRITTEN (1 sidecar(s))" in capsys.readouterr().out
+
+    sidecar = contracts / "item.v1.schema.sha256"
+    assert sidecar.is_file()
+    assert contract_hashes_mod.main(["--root", str(repo)]) == 0
+    assert "CONTRACT HASHES CHECK PASSED" in capsys.readouterr().out
+
+    # Alterar o schema sem atualizar o sidecar falha fechado.
+    schema.write_bytes(b'{"type": "array"}\n')
+    assert contract_hashes_mod.main(["--root", str(repo)]) == 1
+    assert "SHA-256 mismatch" in capsys.readouterr().err
+
+    # Travessia (..) no sidecar e rejeitada.
+    sidecar.write_text("a" * 64 + "  contracts/../outside.json\n", encoding="utf-8")
+    assert contract_hashes_mod.main(["--root", str(repo)]) == 1
+    assert "contracts/" in capsys.readouterr().err
+
+    # [ecosystem].contracts em harness.toml falha se contrato declarado estiver ausente.
+    schema.write_bytes(b'{\n  "type": "object"\n}\n')
+    assert contract_hashes_mod.main(["--root", str(repo), "--write"]) == 0
+    capsys.readouterr()
+    (repo / "harness.toml").write_text(
+        '[project]\nname = "catalog"\n\n[ecosystem]\nrole = "producer"\n'
+        'contracts = ["contracts/item.v1.schema.json", "contracts/missing.v1.schema.json"]\n',
+        encoding="utf-8",
+    )
+    assert contract_hashes_mod.main(["--root", str(repo)]) == 1
+    assert "missing contract" in capsys.readouterr().err
+
+    # --write fora de repositorio Git e recusado.
+    no_git = tmp_path / "no-git"
+    (no_git / "contracts").mkdir(parents=True)
+    (no_git / "contracts" / "a.schema.json").write_text("{}\n", encoding="utf-8")
+    assert contract_hashes_mod.main(["--root", str(no_git), "--write"]) == 1
+    assert ".git" in capsys.readouterr().err
+    assert not (no_git / "contracts" / "a.schema.sha256").exists()
+
+    # --write recusa arquivo fora de contracts/ e arquivos que nao sejam *.schema.json.
+    assert contract_hashes_mod.main(["--root", str(repo), "--write", "harness.toml"]) == 1
+    assert "contracts/" in capsys.readouterr().err
+    assert (
+        contract_hashes_mod.main(
+            ["--root", str(repo), "--write", "contracts/item.v1.schema.sha256"]
+        )
+        == 1
+    )
+    assert "non-schema" in capsys.readouterr().err
+
+    # --write recusa symlink apontando para fora de contracts/.
+    outside_schema = tmp_path / "outside.schema.json"
+    outside_schema.write_text('{"type": "object"}\n', encoding="utf-8")
+    symlink_schema = contracts / "linked.schema.json"
+    try:
+        symlink_schema.symlink_to(outside_schema)
+    except (OSError, NotImplementedError):
+        pass
+    else:
+        assert (
+            contract_hashes_mod.main(
+                ["--root", str(repo), "--write", "contracts/linked.schema.json"]
+            )
+            == 1
+        )
+        assert "symlink" in capsys.readouterr().err
+        assert not (contracts / "linked.schema.sha256").exists()

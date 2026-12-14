@@ -16,7 +16,10 @@ Exit code: 0 when every check passes, 1 otherwise.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
+import re
 import shutil
 import sys
 import tomllib
@@ -33,7 +36,7 @@ from config import ConfigError, HarnessConfig
 from verify import RunResult
 
 REPO_ROOT = config.REPO_ROOT
-KIT_VERSION = "0.5.1"
+KIT_VERSION = "0.6.0"
 MIN_PYTHON = (3, 11)
 PROBE_TIMEOUT = 10
 HARNESS_TOOLS = frozenset({"ruff", "pyright", "pytest"})
@@ -179,6 +182,111 @@ def check_local_agents(root: Path) -> Check:
         "or rename colliding local agents."
     )
     return Check("local-agents", False, detail, hint)
+
+
+_SHA256_ENTRY_RE = re.compile(r"^([0-9a-f]{64})[ \t]+(.+)$")
+
+
+def _has_symlink_component(root: Path, rel_path: str) -> bool:
+    current = root
+    for part in Path(rel_path).parts:
+        current = current / part
+        if current.is_symlink() or os.path.islink(current):
+            return True
+    return False
+
+
+def _verify_lf_sha256(
+    root: Path, root_resolved: Path, target_rel: str, expected: str
+) -> str | None:
+    if "\\" in target_rel or target_rel.startswith("/") or re.match(r"^[A-Za-z]:", target_rel):
+        return f"invalid target path `{target_rel}`"
+    if any(part in ("", ".", "..") for part in target_rel.split("/")):
+        return f"unsafe target path `{target_rel}`"
+    if _has_symlink_component(root, target_rel):
+        return f"symlinked target `{target_rel}`"
+    target_path = root / target_rel
+    try:
+        resolved = target_path.resolve()
+        resolved.relative_to(root_resolved)
+    except (OSError, ValueError):
+        return f"target `{target_rel}` escapes repository root"
+    if not resolved.is_file():
+        return f"missing target `{target_rel}`"
+    try:
+        raw = resolved.read_bytes()
+    except OSError as exc:
+        return f"cannot read `{target_rel}`: {exc}"
+    normalized = raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    actual = hashlib.sha256(normalized).hexdigest()
+    if actual != expected:
+        return f"digest mismatch for `{target_rel}` (expected {expected[:12]}, got {actual[:12]})"
+    return None
+
+
+def _verify_sidecar_file(root: Path, root_resolved: Path, sidecar_rel: str) -> str | None:
+    if _has_symlink_component(root, sidecar_rel):
+        return f"symlinked sidecar `{sidecar_rel}`"
+    sidecar_path = root / sidecar_rel
+    try:
+        resolved = sidecar_path.resolve()
+        resolved.relative_to(root_resolved)
+    except (OSError, ValueError):
+        return f"sidecar `{sidecar_rel}` escapes repository root"
+    if not resolved.is_file():
+        return f"missing sidecar `{sidecar_rel}`"
+    try:
+        text = resolved.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        return f"cannot read sidecar `{sidecar_rel}`: {exc}"
+    entries = 0
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = _SHA256_ENTRY_RE.fullmatch(stripped)
+        if match is None:
+            return f"invalid entry in `{sidecar_rel}`"
+        entries += 1
+        err = _verify_lf_sha256(root, root_resolved, match.group(2).strip(), match.group(1))
+        if err is not None:
+            return f"{sidecar_rel}: {err}"
+    if entries == 0:
+        return f"empty sidecar `{sidecar_rel}`"
+    return None
+
+
+def check_ecosystem(root: Path, cfg: HarnessConfig) -> Check:
+    """Verify [ecosystem] contracts exist without symlinks and match .sha256 sidecars."""
+    eco = cfg.ecosystem
+    root_resolved = root.resolve()
+    hint = "Sync declared [ecosystem].contracts and their .sha256 sidecars."
+    for rel_contract in eco.contracts:
+        if _has_symlink_component(root, rel_contract):
+            return Check("ecosystem", False, f"symlinked contract path `{rel_contract}`", hint)
+        contract_path = root / rel_contract
+        try:
+            resolved = contract_path.resolve()
+            resolved.relative_to(root_resolved)
+        except (OSError, ValueError):
+            return Check("ecosystem", False, f"contract `{rel_contract}` escapes root", hint)
+        if not resolved.is_file():
+            return Check("ecosystem", False, f"missing contract `{rel_contract}`", hint)
+        if rel_contract.endswith(".sha256"):
+            err = _verify_sidecar_file(root, root_resolved, rel_contract)
+            if err is not None:
+                return Check("ecosystem", False, err, hint)
+        elif rel_contract.endswith((".json", ".yaml", ".yml")):
+            sidecar_rel = Path(rel_contract).with_suffix(".sha256").as_posix()
+            if (root / sidecar_rel).exists() or _has_symlink_component(root, sidecar_rel):
+                err = _verify_sidecar_file(root, root_resolved, sidecar_rel)
+                if err is not None:
+                    return Check("ecosystem", False, err, hint)
+    return Check(
+        "ecosystem",
+        True,
+        f"role={eco.role}, peers={len(eco.peers)}, contracts={len(eco.contracts)} verified",
+    )
 
 
 def enabled_packs(target: Path) -> tuple[str, ...]:
@@ -458,6 +566,8 @@ def run_checks(
     ):
         checks.append(check_selected_skills(root, cfg, target, external=external))
     if cfg is not None:
+        if cfg.ecosystem.role:
+            checks.append(check_ecosystem(root, cfg))
         checks += diagnose(cfg, runner=runner, which=which, root=root)
     return tuple(checks)
 

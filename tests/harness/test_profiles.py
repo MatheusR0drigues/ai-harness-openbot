@@ -20,6 +20,7 @@ PACKS = (
     "research-guard",
     "data-engineering",
     "data-contracts",
+    "api-contracts",
     "bi-pbip",
     "terraform",
     "azure-cloud",
@@ -48,6 +49,7 @@ EXPECTED_GATES = {
     "research-guard": (),
     "data-engineering": ("spark-antipatterns",),
     "data-contracts": (),
+    "api-contracts": ("contract-hashes",),
     "bi-pbip": ("pbip-sanity",),
     "terraform": ("terraform-sanity",),
     "azure-cloud": (),
@@ -63,6 +65,7 @@ FAST_GATES = {
     "node-lint",
     "node-types",
     "spark-antipatterns",
+    "contract-hashes",
     "pbip-sanity",
     "terraform-sanity",
 }
@@ -165,11 +168,22 @@ def test_pack_rules_folder_matches_declared_rules(name: str) -> None:
     assert shipped == set(pack.rules)
 
 
-@pytest.mark.parametrize("name", ["python", "node", "data-engineering", "bi-pbip", "terraform"])
+@pytest.mark.parametrize(
+    "name", ["python", "node", "data-engineering", "api-contracts", "bi-pbip", "terraform"]
+)
 def test_python_gate_scripts_exist(name: str) -> None:
     for gate in load(name).gates:
         if gate.command[0] == "python":
             assert (config.REPO_ROOT / gate.command[1]).is_file(), gate.name
+
+
+def test_api_contracts_gate_metadata() -> None:
+    gates = load("api-contracts").gates
+    assert len(gates) == 1
+    assert gates[0].name == "contract-hashes"
+    assert gates[0].fast is True
+    assert gates[0].timeout == 120
+    assert gates[0].requires_glob == "contracts/**/*.sha256"
 
 
 def test_python_pack_gates_require_matching_files() -> None:
@@ -305,6 +319,7 @@ def test_enabled_packs_merge_their_gates_after_core(tmp_path: Path) -> None:
         *EXPECTED_GATES["python"],
         *EXPECTED_GATES["node"],
         *EXPECTED_GATES["data-engineering"],
+        *EXPECTED_GATES["api-contracts"],
         *EXPECTED_GATES["bi-pbip"],
         *EXPECTED_GATES["terraform"],
         *EXPECTED_GATES["ai-engineering"],

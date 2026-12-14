@@ -7,7 +7,7 @@
 name = "projeto-sem-nome"
 
 [packs]
-# Valores opt-in suportados: "python", "node", "web-ui", "web-bff", "research-guard", "data-engineering", "data-contracts", "bi-pbip", "terraform", "azure-cloud", "ai-engineering", "github", "chatbot-agents"
+# Valores opt-in suportados: "python", "node", "web-ui", "web-bff", "research-guard", "data-engineering", "data-contracts", "api-contracts", "bi-pbip", "terraform", "azure-cloud", "ai-engineering", "github", "chatbot-agents"
 enabled = []
 
 [secrets]
@@ -32,5 +32,13 @@ include = ["src/**", "tests/**"]
 exempt_paths = ["tests/fixtures/"]
 
 [determinism]
+# Exemplo: include = ["src/", "tests/"], exempt_paths = ["tests/fixtures/"]
 include = []
 exempt_paths = []
+
+# Topologia multi-repositorio opcional (descomente quando houver contratos cross-repo):
+# [ecosystem]
+# name = "catalog-service"
+# role = "producer" # "producer" | "consumer" | "peer"
+# peers = ["public-storefront"]
+# contracts = ["contracts/item.v1.schema.json", "contracts/item.v1.schema.sha256"]
