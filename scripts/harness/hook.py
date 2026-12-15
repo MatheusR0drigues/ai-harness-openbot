@@ -38,6 +38,7 @@ import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 import cli
 import config
@@ -206,9 +207,243 @@ def fast_verify(root: Path | None = None) -> tuple[bool, str]:
 _DEFAULT_FAST_VERIFY = fast_verify
 
 
+def _safe_session(session: str) -> str:
+    return re.sub(r"[^\w.-]", "_", session or "default")[:100]
+
+
 def _counter_file(state_dir: Path, session: str) -> Path:
-    safe = re.sub(r"[^\w.-]", "_", session or "default")[:100]
-    return state_dir / f"stop-{safe}.count"
+    return state_dir / f"stop-{_safe_session(session)}.count"
+
+
+def _flag_file(state_dir: Path, prefix: str, session: str) -> Path:
+    return state_dir / f"{prefix}-{_safe_session(session)}.flag"
+
+
+def _touch_flag(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("1", encoding="utf-8")
+
+
+def _clear_flag(path: Path) -> None:
+    path.unlink(missing_ok=True)
+
+
+_READ_ONLY_GIT_SUBCOMMANDS = frozenset(
+    {"status", "diff", "log", "show", "rev-parse", "branch", "ls-files", "check-ignore"}
+)
+_GIT_BRANCH_MUTATING_FLAGS = frozenset(
+    {
+        "-d",
+        "-D",
+        "-m",
+        "-M",
+        "-c",
+        "-C",
+        "-f",
+        "--delete",
+        "--move",
+        "--copy",
+        "--force",
+        "--set-upstream-to",
+        "--unset-upstream",
+        "--edit-description",
+    }
+)
+_GIT_BRANCH_LIST_FLAGS = frozenset(
+    {"-l", "--list", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"}
+)
+_READ_ONLY_SHELL_VERBS = frozenset(
+    {
+        "pytest",
+        "pyright",
+        "get-childitem",
+        "gci",
+        "dir",
+        "ls",
+        "select-string",
+        "sls",
+        "rg",
+        "grep",
+        "test-path",
+        "cat",
+        "head",
+        "tail",
+        "get-content",
+        "gc",
+        "wc",
+        "findstr",
+        "pwd",
+        "get-location",
+        "gl",
+        "which",
+        "where",
+    }
+)
+_PYTHON_EXECUTABLES = frozenset({"python", "python3", "python.exe", "python3.exe", "py", "py.exe"})
+_PYTHON_VALUE_FLAGS = frozenset({"-W", "-X"})
+_VERIFY_SCRIPT_NAMES = frozenset({"verify.py", "validate_spec.py", "doctor.py"})
+_SCRIPT_MUTATION_FLAGS = frozenset({"--update", "--fix", "-w", "--write"})
+_RUFF_MUTATION_FLAGS = frozenset({"--fix", "--fix-only", "--unsafe-fixes", "--add-noqa"})
+_UV_RUN_SKIP_FLAGS = frozenset({"--no-sync", "--quiet", "-q", "--frozen", "--offline", "--locked"})
+_PASSTHROUGH_WRAPPERS = frozenset({"timeout", "time", "env", "nice", "command", "builtin"})
+
+
+def _is_denied(resp: Response) -> bool:
+    if not resp.stdout:
+        return False
+    try:
+        parsed: object = json.loads(resp.stdout)
+    except ValueError:
+        return "deny" in resp.stdout
+    return isinstance(parsed, dict) and cast(dict[str, object], parsed).get("decision") == "deny"
+
+
+def _is_read_only_git(args: tuple[str, ...]) -> bool:
+    sub, rest, _ = guards._git_command(args)  # pyright: ignore[reportPrivateUsage]
+    if sub not in _READ_ONLY_GIT_SUBCOMMANDS:
+        return False
+    if sub in ("diff", "log", "show") and any(
+        t == "--output"
+        or t.startswith("--output=")
+        or (sub in ("diff", "show") and (t == "-o" or (t.startswith("-o") and len(t) > 2)))
+        for t in rest
+    ):
+        return False
+    if sub == "branch":
+        list_mode = False
+        for tok in rest:
+            if tok in _GIT_BRANCH_MUTATING_FLAGS or tok.startswith(
+                ("--set-upstream-to=", "--delete=", "--move=", "--copy=")
+            ):
+                return False
+            if tok in _GIT_BRANCH_LIST_FLAGS or tok.startswith(
+                ("--contains=", "--no-contains=", "--merged=", "--no-merged=", "--points-at=")
+            ):
+                list_mode = True
+        if not list_mode and any(not t.startswith("-") for t in rest):
+            return False
+    return True
+
+
+def _is_read_only_ruff(args: tuple[str, ...]) -> bool:
+    if not args:
+        return True
+    sub = args[0].lower()
+    rest = args[1:]
+    if sub == "format":
+        return "--check" in rest or "--diff" in rest
+    if sub in ("check", "rule", "linter", "version") or sub.startswith("-"):
+        return not any(t in _RUFF_MUTATION_FLAGS or t.startswith("--fix=") for t in args)
+    return False
+
+
+def _is_verification_script(script: str, script_args: tuple[str, ...]) -> bool:
+    name = Path(script.replace("\\", "/")).name.lower()
+    is_check_script = name in _VERIFY_SCRIPT_NAMES or (
+        name.startswith("check_") and name.endswith(".py")
+    )
+    if not is_check_script:
+        return False
+    return not any(
+        t.lower() in _SCRIPT_MUTATION_FLAGS or t.lower().startswith(("--update=", "--fix="))
+        for t in script_args
+    )
+
+
+def _is_read_only_python(args: tuple[str, ...]) -> bool:
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        if tok == "-c" or tok.startswith("-c"):
+            return False
+        if tok == "-m":
+            if idx + 1 >= len(args):
+                return False
+            module = args[idx + 1].lower()
+            if module not in ("pytest", "ruff", "pyright"):
+                return False
+            return _is_read_only_command(module, args[idx + 2 :])
+        if tok in _PYTHON_VALUE_FLAGS:
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        return _is_verification_script(tok, args[idx + 1 :])
+    return False
+
+
+def _is_read_only_uv(args: tuple[str, ...]) -> bool:
+    if not args or args[0] != "run":
+        return False
+    idx = 1
+    while idx < len(args):
+        tok = args[idx]
+        if tok == "--":
+            idx += 1
+            break
+        if tok in _UV_RUN_SKIP_FLAGS:
+            idx += 1
+            continue
+        if tok.startswith("-"):
+            return False
+        break
+    if idx >= len(args):
+        return False
+    inner_verb = Path(args[idx].replace("\\", "/")).name.lower()
+    return _is_read_only_command(inner_verb, args[idx + 1 :])
+
+
+def _is_read_only_command(verb: str, args: tuple[str, ...]) -> bool:
+    if not verb:
+        return False
+    if verb in ("git", "git.exe"):
+        return _is_read_only_git(args)
+    if verb in ("ruff", "ruff.exe"):
+        return _is_read_only_ruff(args)
+    if verb in ("pyright", "pyright.exe"):
+        return "--createstub" not in args
+    if verb in _READ_ONLY_SHELL_VERBS or (
+        verb.endswith(".exe") and verb[:-4] in _READ_ONLY_SHELL_VERBS
+    ):
+        return True
+    if verb in _PYTHON_EXECUTABLES or re.fullmatch(r"python3?(?:\.\d+)*(?:\.exe)?", verb):
+        return _is_read_only_python(args)
+    if verb in ("uv", "uv.exe"):
+        return _is_read_only_uv(args)
+    return False
+
+
+def _shell_can_mutate(command: str) -> bool:
+    """Return True unless every parsed segment is strictly read-only without redirections."""
+    segments = guards._parse_commands(command)  # pyright: ignore[reportPrivateUsage]
+    if not segments:
+        return True
+    for seg in segments:
+        if seg.redirections:
+            return True
+        verb, args = guards._command_verb(seg.tokens)  # pyright: ignore[reportPrivateUsage]
+        if not verb:
+            return True
+        if verb in _PASSTHROUGH_WRAPPERS and (
+            guards._unwrap_wrapper(seg) is not None  # pyright: ignore[reportPrivateUsage]
+        ):
+            if verb == "time" and any(
+                t == "-o" or t == "--output" or t.startswith(("-o", "--output=")) for t in args
+            ):
+                return True
+            continue
+        if not _is_read_only_command(verb, args):
+            return True
+    return False
+
+
+def _event_can_mutate(event: Event) -> bool:
+    if event.kind == "write":
+        return True
+    if event.kind == "shell":
+        return _shell_can_mutate(event.command)
+    return False
 
 
 def _read_count(path: Path) -> int:
@@ -283,6 +518,7 @@ def handle_stop(
     state_dir: Path,
     tamper_fn: NoticeFn = default_tamper_notice,
     has_changes_fn: HasChangesFn = default_has_changes,
+    session_mutated: bool = True,
 ) -> Response:
     counter = _counter_file(state_dir, event.session_id)
     tamper_reason = tamper_fn()
@@ -294,6 +530,9 @@ def handle_stop(
     if event.termination_reason in TERMINAL_REASONS:
         _write_count(counter, 0)
         return Response(0, json.dumps({"decision": "stop"}))
+    if not session_mutated:
+        _write_count(counter, 0)
+        return Response(0, json.dumps({"decision": "stop"}))
     if not has_changes_fn():
         _write_count(counter, 0)
         return Response(0, json.dumps({"decision": "stop"}))
@@ -302,14 +541,17 @@ def handle_stop(
     ok, report = verify_fn()
     if ok:
         _write_count(counter, 0)
+        if event.session_id:
+            _clear_flag(_flag_file(state_dir, "mutated", event.session_id))
         return Response(0, json.dumps({"decision": "stop"}))
 
+    max_attempts = 1 if report.startswith("HARNESS CONFIG INVALID:") else MAX_CONTINUATIONS
     count += 1
-    if count > MAX_CONTINUATIONS:
+    if count > max_attempts:
         # Keep count above cap until verify passes so IDE runs never restart the cycle forever.
         _write_count(counter, count)
         message = (
-            f"Harness: `verify --fast` still fails; gave up after {MAX_CONTINUATIONS} automatic "
+            f"Harness: `verify --fast` still fails; gave up after {max_attempts} automatic "
             f"attempts. Report the failure to the human instead of claiming done.\n{report}"
         )
         return Response(0, json.dumps({"decision": "stop", "reason": message}), message)
@@ -317,7 +559,7 @@ def handle_stop(
     _write_count(counter, count)
     reason = (
         f"The harness fast gate failed after your changes (automatic attempt {count}/"
-        f"{MAX_CONTINUATIONS}). Fix the cause shown below before finishing; do not weaken gates "
+        f"{max_attempts}). Fix the cause shown below before finishing; do not weaken gates "
         f"or tests.\n{report}"
     )
     return Response(0, json.dumps({"decision": "continue", "reason": reason}))
@@ -353,25 +595,85 @@ def _controls_notice(cfg: config.HarnessConfig) -> str | None:
     )
 
 
+def default_stale_worktree_notice(root: Path | None = None) -> str | None:
+    """Warn offline when a feature branch/worktree lags behind the local `origin/main` ref."""
+    target = REPO_ROOT if root is None else root
+    try:
+        # Bandit B603, B607: fixed git argv list without shell.
+        branch_proc = subprocess.run(  # nosec B603 B607
+            ["git", "-c", "core.fsmonitor=false", "-C", str(target), "branch", "--show-current"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if branch_proc.returncode != 0:
+        return None
+    branch = branch_proc.stdout.strip()
+    if not branch or branch in ("main", "master"):
+        return None
+    try:
+        # Bandit B603, B607: fixed git argv list without shell.
+        behind_proc = subprocess.run(  # nosec B603 B607
+            [
+                "git",
+                "-c",
+                "core.fsmonitor=false",
+                "-C",
+                str(target),
+                "rev-list",
+                "--count",
+                "HEAD..origin/main",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if behind_proc.returncode != 0:
+        return None
+    try:
+        behind = int(behind_proc.stdout.strip() or 0)
+    except ValueError:
+        return None
+    if behind <= 0:
+        return None
+    return (
+        f"Harness notice: current branch `{branch}` is {behind} commit(s) behind local "
+        "`origin/main`; sync/rebase before opening a PR."
+    )
+
+
 def default_config_notice(config_path: Path | None = None, root: Path | None = None) -> str | None:
     target = config.CONFIG_PATH if config_path is None else config_path
     resolved_root = (
         (target.parent if config_path is not None else REPO_ROOT) if root is None else root
     )
     tamper_msg = default_tamper_notice(resolved_root)
+    stale_msg = default_stale_worktree_notice(resolved_root)
     if not target.is_file():
         missing = (
             "Harness: `harness.toml` not found in this repository. "
             "Run `python scripts/harness/cli.py init`."
         )
-        return f"{missing}\n\n{tamper_msg}" if tamper_msg else missing
+        notices = [msg for msg in (missing, tamper_msg, stale_msg) if msg]
+        return "\n\n".join(notices)
     try:
         cfg = config.load(target)
     except ConfigError as exc:
         invalid = f"Harness config invalid (`harness.toml`): {exc}"
-        return f"{invalid}\n\n{tamper_msg}" if tamper_msg else invalid
+        notices = [msg for msg in (invalid, tamper_msg, stale_msg) if msg]
+        return "\n\n".join(notices)
     controls_msg = _controls_notice(cfg)
-    notices = [msg for msg in (controls_msg, tamper_msg) if msg]
+    notices = [msg for msg in (controls_msg, tamper_msg, stale_msg) if msg]
     return "\n\n".join(notices) or None
 
 
@@ -419,7 +721,10 @@ def run(
             )
         return handle_post(event)
     if event.event == "pre":
-        return handle_pre(event, guards_seq, confirm_guards_seq)
+        resp = handle_pre(event, guards_seq, confirm_guards_seq)
+        if event.session_id and not _is_denied(resp) and _event_can_mutate(event):
+            _touch_flag(_flag_file(state_dir, "mutated", event.session_id))
+        return resp
     if event.event == "stop":
         effective_has_changes = has_changes_fn
         if has_changes_fn is default_has_changes and event.cwd and Path(event.cwd).is_dir():
@@ -443,11 +748,28 @@ def run(
                     def effective_tamper() -> str | None:
                         return default_tamper_notice(stop_root)
 
+        session_mutated = True
+        if event.session_id:
+            active_flag = _flag_file(state_dir, "active", event.session_id)
+            mutated_flag = _flag_file(state_dir, "mutated", event.session_id)
+            counter = _counter_file(state_dir, event.session_id)
+            if active_flag.is_file() and not mutated_flag.is_file() and _read_count(counter) == 0:
+                session_mutated = False
+
         return handle_stop(
-            event, effective_verify, state_dir, effective_tamper, effective_has_changes
+            event,
+            effective_verify,
+            state_dir,
+            effective_tamper,
+            effective_has_changes,
+            session_mutated=session_mutated,
         )
     if event.event in ("pre-invocation", "post-invocation"):
         return handle_invocation(event)
+    if event.session_id:
+        _touch_flag(_flag_file(state_dir, "active", event.session_id))
+        if _read_count(_counter_file(state_dir, event.session_id)) == 0:
+            _clear_flag(_flag_file(state_dir, "mutated", event.session_id))
     return handle_session_start(event, notice_fn)
 
 

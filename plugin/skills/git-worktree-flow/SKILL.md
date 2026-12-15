@@ -12,7 +12,9 @@ Define o ciclo padrão para qualquer alteração de código ou documentação no
 1. **Verifique o contexto atual:**
    - `git branch --show-current` mostra a branch. Em `main`/`master` a guarda `git_workflow` bloqueia edição, commit e push: troque de branch antes de editar.
    - Compare `git rev-parse --git-dir` e `git rev-parse --git-common-dir`. Se forem diferentes, a sessão já está em uma worktree (criada pelo próprio agente ou irmã `../wt-<repo>-<slug>`): continue nela e **não** crie outra aninhada.
-2. **Escolha onde trabalhar:**
+2. **Sincronize a branch base antes de ramificar (opcional):**
+   - Em `main`/`master`, `git pull --ff-only origin main` (ou `master`) é permitido para sincronizar o checkout principal antes de criar uma nova branch ou worktree. `git pull` sem `--ff-only`, `git pull --rebase` e `git merge` permanecem bloqueados em `main`/`master`.
+3. **Escolha onde trabalhar:**
    - **No checkout atual (padrão para uma única frente de trabalho):**
      ```bash
      git fetch origin
@@ -24,7 +26,7 @@ Define o ciclo padrão para qualquer alteração de código ou documentação no
      git worktree add ../wt-<repo>-<slug> -b <feat|fix|chore>/<slug> origin/main
      ```
    (Em repositórios locais sem remoto `origin`, use `main` como base.)
-3. **Instale dependências por worktree, se usar uma:**
+4. **Instale dependências por worktree, se usar uma:**
    - Execute `uv sync` (ou `pnpm install` / `npm ci`) dentro da própria worktree.
    - **Nunca** crie symlinks de `.venv` ou `node_modules` entre worktrees.
 
@@ -37,6 +39,11 @@ Define o ciclo padrão para qualquer alteração de código ou documentação no
 ## 3. Abertura de Pull Request (Fim da Demanda)
 
 - **Nunca abra PR sem permissão explícita.**
+- **Cheque defasagem contra `origin/main` antes de abrir PR:** evite regressão causada por worktree antiga verificando commits ausentes na branch atual:
+  ```bash
+  git fetch origin; git rev-list --left-right --count origin/main...HEAD
+  ```
+  Se o contador à esquerda (commits em `origin/main` ausentes em `HEAD`) for maior que `0`, integre `origin/main` na branch de feature (`git rebase origin/main` ou `git merge origin/main`) e reexecute `verify` antes de pedir abertura do PR.
 - No fim da demanda, após `verify` completo verde (e `review` / `security-auditor` com `VEREDITO: PASS` em Tier 2):
   1. Em **OpenBot / Claude Code**, o hook `PreToolUse` (`pr_confirmation`) solicita confirmação interativa (`force_ask` / `ask`) ao tentar abrir o PR.
   2. Em **OpenBot (sem hooks)**, execute `pr_via_rest_api.py --request-approval`, registre `PR_PENDING_APPROVAL` via `workflows/spec_dag_runner.py mark-pr` e aguarde aprovação explícita no canal antes de executar com `--approved-by` e `--approval-ref`.
@@ -44,8 +51,10 @@ Define o ciclo padrão para qualquer alteração de código ou documentação no
 
 ## 4. Limpeza Pós-Merge
 
-- Se usou worktree, nunca a apague com `rm -rf`:
+- Após o merge do PR, `git pull --ff-only origin main` é permitido na `main`/`master` para sincronizar o checkout principal.
+- Se usou worktree, nunca a apague com `rm -rf`; remova a worktree concluída e limpe worktrees órfãs:
   ```bash
   git worktree remove ../wt-<repo>-<slug>
   git worktree prune
   ```
+- Liste `git worktree list` para identificar e limpar worktrees antigas/órfãs cujos PRs já foram mesclados.

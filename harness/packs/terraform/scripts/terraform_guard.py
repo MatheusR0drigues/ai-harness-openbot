@@ -65,8 +65,25 @@ PATH_KEYS = (
 )
 COMMAND_KEYS = ("CommandLine", "command", "cmd", "Input")
 
-MUTATING_SUBCOMMANDS = frozenset(
-    {"apply", "destroy", "import", "state", "taint", "untaint", "force-unlock"}
+MUTATING_SUBCOMMANDS = frozenset({"apply", "destroy", "import", "taint", "untaint", "force-unlock"})
+PS_SIMPLE_INTERP_RE = re.compile(r"^\$[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$")
+HERESTRING_PLACEHOLDER_RE = re.compile(r"__herestring_(\d+)__")
+PS_VAR_NAME_RE = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)$")
+PS_VAR_REF_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
+METADATA_ONLY_CMDS = frozenset({"test-path"})
+LISTING_EXCLUDE_CMDS = frozenset({"get-childitem", "gci", "dir", "ls"})
+SAFE_HERESTRING_PROSE_CMDS = frozenset({"gh", "echo", "write-output", "write-host"})
+METADATA_ONLY_GIT_SUBCOMMANDS = frozenset({"check-ignore", "ls-files", "status"})
+GIT_VALUE_FLAGS = frozenset(
+    {
+        "-c",
+        "--git-dir",
+        "--work-tree",
+        "--namespace",
+        "--super-prefix",
+        "--exec-path",
+        "--config-env",
+    }
 )
 OUTPUT_SECRET_FLAGS = frozenset({"-json", "--json", "-raw", "--raw"})
 OUTPUT_SECRET_PREFIXES = ("-json=", "--json=", "-raw=", "--raw=")
@@ -504,6 +521,120 @@ def _find_closing_backtick(command: str, start: int) -> int:
     return n
 
 
+def _is_simple_ps_interpolation(expr: str) -> bool:
+    return bool(PS_SIMPLE_INTERP_RE.match(expr.strip()))
+
+
+def _extract_ps_herestring_subexprs(body: str) -> list[str]:
+    subexprs: list[str] = []
+    j = 0
+    n = len(body)
+    while j < n:
+        if body[j] == "`":
+            j += 2
+            continue
+        if body[j] == "$" and j + 1 < n and body[j + 1] == "(":
+            end = _find_matching_delim(body, j + 2, "(", ")")
+            inner = body[j + 2 : end]
+            if not _is_simple_ps_interpolation(inner):
+                subexprs.append(inner)
+            j = end + 1
+            continue
+        j += 1
+    return subexprs
+
+
+def _preprocess_ps_herestrings(command: str) -> tuple[str, list[str], list[str]]:
+    out: list[str] = []
+    extracted: list[str] = []
+    bodies: list[str] = []
+    i = 0
+    n = len(command)
+    in_single = False
+    in_double = False
+    escaped = False
+    while i < n:
+        ch = command[i]
+        if escaped:
+            out.append(ch)
+            escaped = False
+            i += 1
+            continue
+        if in_single:
+            out.append(ch)
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "#" and (i == 0 or command[i - 1] in " \t\r\n;|&({"):
+            nl = command.find("\n", i)
+            if nl == -1:
+                out.append(command[i:])
+                break
+            out.append(command[i : nl + 1])
+            i = nl + 1
+            continue
+        if ch == "\\":
+            escaped = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "'":
+            in_single = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "@" and i + 1 < n and command[i + 1] in ("'", '"'):
+            quote_ch = command[i + 1]
+            if command[i + 2 : i + 4] == "\r\n":
+                body_start = i + 4
+            elif command[i + 2 : i + 3] == "\n":
+                body_start = i + 3
+            else:
+                out.append(ch)
+                i += 1
+                continue
+            closing = quote_ch + "@"
+            search_pos = body_start
+            end_idx = -1
+            while search_pos <= n - 2:
+                found = command.find(closing, search_pos)
+                if found == -1:
+                    break
+                if found == body_start or command[found - 1] == "\n":
+                    end_idx = found
+                    break
+                search_pos = found + 1
+            if end_idx == -1:
+                out.append(ch)
+                i += 1
+                continue
+            body = command[body_start:end_idx]
+            if quote_ch == '"':
+                extracted.extend(_extract_ps_herestring_subexprs(body))
+            hs_idx = len(bodies)
+            bodies.append(body)
+            out.append(f'"__herestring_{hs_idx}__"')
+            i = end_idx + 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out), extracted, bodies
+
+
 def _extract_subshells(command: str) -> list[str]:
     subshells: list[str] = []
     i = 0
@@ -529,7 +660,9 @@ def _extract_subshells(command: str) -> list[str]:
             continue
         if ch == "$" and nxt == "(":
             end = _find_matching_delim(command, i + 2, "(", ")")
-            subshells.append(command[i + 2 : end])
+            inner = command[i + 2 : end]
+            if not _is_simple_ps_interpolation(inner):
+                subshells.append(inner)
             i = end + 1
             continue
         if ch == "`":
@@ -650,6 +783,36 @@ def _stage_allows_tfplan_tokens(stage: Sequence[str]) -> bool:
     return True
 
 
+def _git_subcommand(args: Sequence[str]) -> str:
+    idx = 0
+    n = len(args)
+    while idx < n:
+        tok = _strip_quotes(args[idx])
+        low = tok.lower()
+        if low in GIT_VALUE_FLAGS:
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        return low
+    return ""
+
+
+def _stage_is_metadata_only_check(stage: Sequence[str]) -> bool:
+    if _stage_has_file_redirection(stage):
+        return False
+    stripped = _skip_wrappers(stage)
+    if not stripped:
+        return False
+    cmd_tok = stripped[0]
+    if _cmd_matches(cmd_tok, METADATA_ONLY_CMDS):
+        return True
+    if _cmd_matches(cmd_tok, frozenset({"git"})):
+        return _git_subcommand(stripped[1:]) in METADATA_ONLY_GIT_SUBCOMMANDS
+    return False
+
+
 def _tf_subcommand_and_args(tokens: Sequence[str]) -> tuple[str, list[str]]:
     idx = 0
     n = len(tokens)
@@ -690,6 +853,15 @@ def _check_tf_stage(
             "deny",
             f"BLOCKED: `{exe} {sub}` mutates infrastructure or state and must be run manually.",
         )
+    if sub == "state":
+        state_sub = _strip_quotes(
+            next((t for t in rest if not _strip_quotes(t).startswith("-")), "")
+        ).lower()
+        if state_sub != "list":
+            return Decision(
+                "deny",
+                f"BLOCKED: `{exe} state` mutates infrastructure or state and must be run manually.",
+            )
     if sub == "output":
         for tok in rest:
             low = _strip_quotes(tok).lower()
@@ -742,15 +914,67 @@ def _check_tf_stage(
     return None
 
 
+def _stage_allows_raw_herestring_prose(
+    stage: Sequence[str], downstream: Sequence[Sequence[str]]
+) -> bool:
+    if downstream or _stage_has_file_redirection(stage):
+        return False
+    stripped = _skip_wrappers(stage)
+    if not stripped:
+        return False
+    cmd_tok = stripped[0]
+    if _cmd_matches(cmd_tok, SAFE_HERESTRING_PROSE_CMDS):
+        return True
+    if _cmd_matches(cmd_tok, frozenset({"git"})):
+        return _git_subcommand(stripped[1:]) == "commit"
+    return False
+
+
+def _stage_herestring_refs(tokens: Sequence[str], var_map: dict[str, set[int]]) -> set[int]:
+    refs: set[int] = set()
+    for tok in tokens:
+        for match in HERESTRING_PLACEHOLDER_RE.finditer(tok):
+            refs.add(int(match.group(1)))
+        for match in PS_VAR_REF_RE.finditer(tok):
+            refs.update(var_map.get(match.group(1).lower(), ()))
+    return refs
+
+
+def _try_ps_var_assignment(
+    stage: Sequence[str], downstream: Sequence[Sequence[str]], var_map: dict[str, set[int]]
+) -> bool:
+    if downstream or _stage_has_file_redirection(stage):
+        return False
+    lhs_match = PS_VAR_NAME_RE.match(_strip_quotes(stage[0])) if stage else None
+    if lhs_match is not None and len(stage) == 3 and stage[1] == "=":
+        rhs = (stage[2],)
+        var_name = lhs_match.group(1).lower()
+        refs = _stage_herestring_refs(rhs, var_map)
+        var_map[var_name] = refs
+        return True
+    if len(stage) == 1 and "=" in stage[0]:
+        lhs_raw, _, rhs_raw = stage[0].partition("=")
+        lhs_match = PS_VAR_NAME_RE.match(_strip_quotes(lhs_raw))
+        if lhs_match is not None:
+            var_map[lhs_match.group(1).lower()] = _stage_herestring_refs((rhs_raw,), var_map)
+            return True
+    return False
+
+
 def _check_command(command: str, depth: int = 0) -> Decision | None:
-    if depth > 3:
+    if depth > 6:
         return Decision("deny", "BLOCKED: nested shell command depth exceeded.")
-    for nested in _extract_subshells(command):
+    command, herestring_subexprs, herestring_bodies = _preprocess_ps_herestrings(command)
+    for nested in [*herestring_subexprs, *_extract_subshells(command)]:
         decision = _check_command(nested, depth + 1)
         if decision is not None:
             return decision
     tokens = _tokenize_shell(command)
     if tokens is None:
+        for body in herestring_bodies:
+            decision = _check_command(body, depth + 1)
+            if decision is not None:
+                return decision
         low = command.lower()
         if (
             "terraform" in low
@@ -759,20 +983,42 @@ def _check_command(command: str, depth: int = 0) -> Decision | None:
         ):
             return Decision("deny", "BLOCKED: unreadable shell command mentioning terraform/tofu.")
         return None
+    var_to_herestrings: dict[str, set[int]] = {}
     for pipeline in _split_pipelines(tokens):
         for idx, stage in enumerate(pipeline):
             downstream = pipeline[idx + 1 :]
+            if _try_ps_var_assignment(stage, downstream, var_to_herestrings):
+                continue
+            used_hs = _stage_herestring_refs(stage, var_to_herestrings)
+            if used_hs and not _stage_allows_raw_herestring_prose(stage, downstream):
+                for hs_idx in sorted(used_hs):
+                    if 0 <= hs_idx < len(herestring_bodies):
+                        decision = _check_command(herestring_bodies[hs_idx], depth + 1)
+                        if decision is not None:
+                            return decision
             decision = _check_tf_stage(stage, downstream, depth)
             if decision is not None:
                 return decision
-            if any(_token_has_strictly_sensitive_tf_path(tok) for tok in stage):
+            if _stage_is_metadata_only_check(stage):
+                continue
+            stripped_stage = _skip_wrappers(stage)
+            allows_exclude = bool(stripped_stage) and _cmd_matches(
+                stripped_stage[0], LISTING_EXCLUDE_CMDS
+            )
+            check_tokens = [
+                tok
+                for tok_idx, tok in enumerate(stage)
+                if tok_idx == 0
+                or not (allows_exclude and _strip_quotes(stage[tok_idx - 1]).lower() == "-exclude")
+            ]
+            if any(_token_has_strictly_sensitive_tf_path(tok) for tok in check_tokens):
                 return Decision(
                     "deny",
                     "BLOCKED: reading or writing Terraform state, tfvars, or plan.json files "
                     "is prohibited for agents.",
                 )
             if any(
-                _token_has_tfplan_path(tok) for tok in stage
+                _token_has_tfplan_path(tok) for tok in check_tokens
             ) and not _stage_allows_tfplan_tokens(stage):
                 return Decision(
                     "deny",

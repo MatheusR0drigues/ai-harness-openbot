@@ -12,10 +12,10 @@ Premissa operacional: o agente que escreveu este código tende ao caminho de men
 
 ## Ferramentas
 
-- `run_command` apenas para leitura e sensores: `git diff`, `git log`, scanners, testes e validadores. Nunca para editar, instalar, commitar ou fazer push.
-- `read_file` para inspecionar o diff, as regras e o design.
+- `run_command` apenas para leitura e sensores: `git diff`, `git log`, scanners, testes e validadores. Nunca para editar, instalar, commitar ou fazer push. Em Windows/PowerShell 5.1, se `rg` não estiver instalado, use `git grep -n` ou `Select-String`.
+- `read_file` (sempre com **caminhos absolutos** resolvidos contra a raiz do workspace/worktree informada pelo coordenador) para inspecionar o diff, as regras e o design.
 - `manage_task` para registrar o andamento da auditoria.
-- O relatório final vai ao coordenador pela ferramenta `send_message`.
+- O relatório final vai ao coordenador via `send_message` (quando aplicável) ou na saída final do turno.
 
 ## Leia Antes de Começar
 
@@ -50,7 +50,7 @@ Premissa operacional: o agente que escreveu este código tende ao caminho de men
 
 ## Entrega via `send_message`
 
-Envie o relatório final ao coordenador com a ferramenta `send_message`, com exatamente uma linha de veredito (`VEREDITO: PASS` ou `VEREDITO: FAIL`):
+Nunca passe `"parent"` nem invente UUID em `Recipient`: use `send_message` apenas se tiver o `conversationId` UUID exato do coordenador (caso o runtime já entregue automaticamente ao pai, devolva o relatório completo na saída final do turno). Entregue ao coordenador um relatório com exatamente uma linha de veredito (`VEREDITO: PASS` ou `VEREDITO: FAIL`):
 
 ```markdown
 # Auditoria de Segurança: <tarefa>

@@ -180,6 +180,11 @@ _READ_ONLY_CMDS = frozenset(
         "echo",
         "printf",
         "write-output",
+        "get-childitem",
+        "gci",
+        "test-path",
+        "get-item",
+        "gi",
     }
 )
 _SEARCH_CMDS = frozenset({"rg", "grep", "ag", "ack", "egrep", "fgrep"})
@@ -287,9 +292,19 @@ _DRIVE_LETTER_RE = re.compile(r"^[A-Za-z]:[/\\]")
 _GIT_GLOBAL_VALUE_OPTS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
 _INLINE_SHELL_MUTATION_RE = re.compile(
     r"\b(?:unlink|rmdir|rmtree|removedirs|write_text|write_bytes|replace|rename|renames|remove"
-    r"|move|copy|copy2|copyfile|copytree|truncate|symlink|link|chmod)\b"
-    r"|open\s*\([^)]*[\"'][rbt]*[wax+]",
+    r"|move|copy|copy2|copyfile|copytree|truncate|symlink|link|chmod|chown|touch|mkdir|makedirs"
+    r"|write|writelines|system|popen|spawn\w*|run|call|check_call|check_output|Popen|exec|eval"
+    r"|compile|FileIO|fdopen|mkstemp|NamedTemporaryFile|ctypes|importlib|shutil|subprocess"
+    r"|__import__|getattr|setattr)\b"
+    r"|\bos\.(?:system|popen|spawn\w*|exec\w*|open|write|remove|unlink|rename|replace|rmdir|chmod|chown)\b"
+    r"|open\s*\([^)]*[\"'][rbt]*[wax+]"
+    r"|\bopen\s*\([^)]*mode\s*="
+    r"|\.open\s*\(",
     re.IGNORECASE,
+)
+_INLINE_PYTHON_READONLY_RE = re.compile(
+    r"\.(?:read_text|read_bytes|exists|is_file|is_dir|stat)\s*\("
+    r"|(?:^|[^.])\bopen\s*\([^,)]+\)\s*\.\s*read(?:line|lines)?\s*\("
 )
 _MUTATING_FILE_VERBS = frozenset(
     {
@@ -686,7 +701,12 @@ def _inline_subshells(segment: str, *, windows_syntax: bool = False) -> list[str
                         depth -= 1
                     j += 1
                 if depth == 0:
-                    found.append(segment[i + 2 : j - 1])
+                    inner = segment[i + 2 : j - 1]
+                    if not re.fullmatch(
+                        r"\$[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+",
+                        inner,
+                    ):
+                        found.append(inner)
                     i = j
                     continue
         i += 1
@@ -1264,6 +1284,9 @@ def _safe_secret_settings(config_path: Path | None) -> _SecretSettings:
         return (), (), (), ()
 
 
+_INTERNAL_CONVERSATION_TOOLS = frozenset({"send_message", "post_message", "exit_plan_mode"})
+
+
 def secret_in_write(event: Event, config_path: Path | None = None) -> str | None:
     """Guard 1: block literal secrets on writes, subagents, and in unknown/MCP tool arguments.
 
@@ -1303,6 +1326,12 @@ def secret_in_write(event: Event, config_path: Path | None = None) -> str | None
     # session, so a vault-key name there is never assumed harmless.
     applied = safe_patterns if event.kind == "write" else ()
     findings = check_secrets.scan_text(event.content, target_rel, extra, safe_values, applied)
+    if event.tool in _INTERNAL_CONVERSATION_TOOLS:
+        findings = [
+            f
+            for f in findings
+            if f.rule not in check_secrets._SAFE_PATTERN_RULES  # pyright: ignore[reportPrivateUsage]
+        ]
     if not findings:
         return None
     summary = ", ".join(f"{f.rule}@L{f.line}" for f in findings[:4])
@@ -1340,6 +1369,15 @@ def _shell_sensitive_target(seg: _Segment, cwd: str) -> str | None:
         return None
     if verb in _PROSE_CMDS:
         return None
+    if not seg.redirections:
+        if verb == "test-path":
+            return None
+        if verb in ("git", "git.exe") and _git_subcommand(args)[0] in (
+            "status",
+            "check-ignore",
+            "ls-files",
+        ):
+            return None
     if verb in ("jq", "yq") or verb in _SEARCH_CMDS:
         # The first positional argument is a filter or pattern, not a file.
         candidates = [a for a in args if not a.startswith("-")][1:]
@@ -1364,11 +1402,26 @@ def _shell_sensitive_target(seg: _Segment, cwd: str) -> str | None:
                         return part
             skip_next = True
             continue
+        if verb in ("curl", "curl.exe") and "@" in tok and _is_sensitive_name(tok.split("@", 1)[1]):
+            return tok.split("@", 1)[1]
         if tok.startswith("-") and "," not in tok:
             continue
         for piece in tok.split(","):
             piece = piece.strip()
             if _is_sensitive_name(piece):
+                return piece
+            if (
+                verb in ("curl", "curl.exe")
+                and "@" in piece
+                and _is_sensitive_name(piece.split("@", 1)[1])
+            ):
+                return piece
+            if (
+                verb in ("git", "git.exe")
+                and ":" in piece
+                and not _DRIVE_LETTER_RE.match(piece)
+                and _is_sensitive_name(piece.rsplit(":", 1)[-1])
+            ):
                 return piece
             cleaned = piece.strip("\"'").replace("\\", "/")
             if cleaned and check_secrets.is_sensitive_file(cleaned.rsplit("/", 1)[-1]):
@@ -1553,6 +1606,52 @@ def _is_remote_rsync_or_scp(arg: str) -> bool:
     return bool(rest or "@" in host)
 
 
+def _is_loopback_only_target(args: Sequence[str]) -> bool:
+    urls: list[str] = []
+    for tok in args:
+        urls.extend(m.group(0) for m in _ANY_HTTP_URL_RE.finditer(tok))
+    if not urls:
+        return False
+    for url in urls:
+        try:
+            hostname = urlparse(url).hostname
+        except ValueError:
+            return False
+        if hostname not in ("127.0.0.1", "localhost", "::1"):
+            return False
+    return True
+
+
+def _curl_has_file_upload(args: Sequence[str]) -> bool:
+    for i, tok in enumerate(args):
+        lowered = tok.lower()
+        if (
+            tok.startswith(("-F", "-T"))
+            or lowered in ("--form", "--form-string", "--upload-file")
+            or lowered.startswith(("--form=", "--form-string=", "--upload-file="))
+        ):
+            return True
+        if tok == "-d" or lowered in _CURL_UPLOAD_FLAGS:
+            if i + 1 < len(args):
+                val = args[i + 1].lstrip("\"'")
+                if val.startswith(("@", "=@")) or (lowered == "--data-urlencode" and "@" in val):
+                    return True
+        elif (
+            (tok.startswith("-d") and tok[2:].lstrip("\"'").startswith(("@", "=@")))
+            or (
+                lowered.startswith(("--data", "--json"))
+                and "=" in lowered
+                and lowered.split("=", 1)[1].lstrip("\"'").startswith("@")
+            )
+            or (
+                lowered.startswith("--data-urlencode=")
+                and "@" in lowered.split("=", 1)[1].lstrip("\"'")
+            )
+        ):
+            return True
+    return False
+
+
 def data_egress(event: Event) -> str | None:
     """Guard 5: block outbound file uploads, piped network sends, and raw sockets."""
     if event.kind != "shell" or not event.command:
@@ -1580,7 +1679,7 @@ def data_egress(event: Event) -> str | None:
             return "`wget` upload/POST options are blocked; save or inspect a local file instead."
         # In Windows PowerShell `curl` and `wget` are aliases of Invoke-WebRequest.
         if verb in _PWSH_WEB_CMDS or verb in ("curl", "wget"):
-            reason = _pwsh_web_upload(verb, args)
+            reason = _pwsh_web_upload(verb, args, piped_in=seg.piped_in)
             if reason:
                 return reason
         if verb in ("scp", "rsync"):
@@ -1596,6 +1695,10 @@ def data_egress(event: Event) -> str | None:
 def _curl_upload(seg: _Segment, args: tuple[str, ...]) -> str | None:
     if seg.piped_in:
         return "piping content into `curl` can exfiltrate data; write to a local file instead."
+    if _curl_has_file_upload(args):
+        return "`curl` upload flags are blocked; inspect or save to a local file instead."
+    if _is_loopback_only_target(args):
+        return None
     for tok in args:
         if (
             tok in _CURL_UPLOAD_SHORT_FLAGS
@@ -1618,11 +1721,18 @@ def _pwsh_param(tok: str, full: str, *, prefixes: bool) -> bool:
     return prefixes and len(lowered) >= 2 and full.startswith(lowered)
 
 
-def _pwsh_web_upload(verb: str, args: tuple[str, ...]) -> str | None:
+def _pwsh_web_upload(verb: str, args: tuple[str, ...], *, piped_in: bool = False) -> str | None:
     # Real cmdlets accept `-Meth`/`-Bo`; the `curl`/`wget` names may be the native tools,
     # whose short flags (`-b` cookie, `-i` include) must not be read as PowerShell prefixes.
     prefixes = verb in _PWSH_WEB_CMDS
     lowered = [t.lower() for t in args]
+    has_file_upload = any(
+        _pwsh_param(tok, name, prefixes=prefixes)
+        for tok in lowered
+        for name in ("-infile", "-form")
+    )
+    if not piped_in and _is_loopback_only_target(args) and not has_file_upload:
+        return None
     for tok in lowered:
         if any(_pwsh_param(tok, name, prefixes=prefixes) for name in _PWSH_UPLOAD_PARAMS):
             return (
@@ -1638,9 +1748,14 @@ def _pwsh_web_upload(verb: str, args: tuple[str, ...]) -> str | None:
 
 
 def _url_payload_finding(url: str) -> str | None:
-    parsed = urlparse(url)
-    host = parsed.netloc or "remote host"
-    tail = f"{parsed.path}?{parsed.query}#{parsed.fragment}"
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        host = "remote host"
+        tail = url
+    else:
+        host = parsed.netloc or "remote host"
+        tail = f"{parsed.path}?{parsed.query}#{parsed.fragment}"
     if check_untrusted.has_encoded_payload(tail):
         return (
             f"auto-loading or network reference to `{host}` carries an encoded payload; "
@@ -1713,6 +1828,18 @@ def _is_privileged_target(raw_path: str, cwd: str, root: Path) -> str | None:
     return None
 
 
+def _quoted_subtokens(text: str) -> tuple[str, ...]:
+    """Return quoted strings from `text` plus punctuation-trimmed whitespace sub-tokens."""
+    tokens: list[str] = []
+    for quoted in _QUOTED_TEXT_RE.findall(text):
+        tokens.append(quoted)
+        for part in quoted.split():
+            cleaned = part.strip("()'\"[];,<>")
+            if cleaned and cleaned != quoted:
+                tokens.append(cleaned)
+    return tuple(tokens)
+
+
 def privileged_config(event: Event, root: Path = REPO_ROOT) -> str | None:
     """Guard 3: keep hooks, harness/core.toml, MCP configs and ~/.gemini/config/ human-owned."""
     if event.kind == "write":
@@ -1732,6 +1859,14 @@ def privileged_config(event: Event, root: Path = REPO_ROOT) -> str | None:
                 )
     if event.kind == "shell" and event.command:
         protected = _privileged_folders(root)
+        if "<<" in event.command:
+            for tok in _quoted_subtokens(event.command):
+                category = _is_privileged_target(tok, event.cwd, root)
+                if category:
+                    return (
+                        f"shell modification targeting privileged {category} configuration "
+                        f"(`{tok}`) requires the human directly (see `docs/adr/`)."
+                    )
         segments = _parse_commands(event.command)
         seg_cwds = _segment_cwds(segments, event.cwd or str(root))
         for seg, tracked in zip(segments, seg_cwds, strict=True):
@@ -1742,32 +1877,114 @@ def privileged_config(event: Event, root: Path = REPO_ROOT) -> str | None:
     return None
 
 
+def _is_plugin_script(raw_path: str, cwd: str, root: Path) -> bool:
+    """Return True if `raw_path` points to a `.py` file under `~/.gemini/config/plugins/`."""
+    cleaned = raw_path.strip().strip("\"'")
+    if not cleaned or not cleaned.lower().endswith(".py"):
+        return False
+    slashed = _strip_win32_device_prefix(cleaned.replace("\\", "/"))
+    posix = posixpath.normpath(_norm_win_segments(slashed))
+    if "/.gemini/config/plugins/" in _norm_case(posix):
+        return True
+    candidate = Path(posix)
+    if not candidate.is_absolute():
+        base = _normalize_input_path(cwd) if cwd else ""
+        candidate = Path(base or root) / candidate
+    try:
+        resolved_posix = candidate.resolve().as_posix()
+    except OSError:
+        resolved_posix = posix
+    plugins_dir = _norm_case((Path.home() / ".gemini" / "config" / "plugins").resolve().as_posix())
+    resolved_key = _norm_case(_norm_win_segments(resolved_posix))
+    return resolved_key.startswith(plugins_dir + "/")
+
+
 def _privileged_shell_reason(
     seg: _Segment, cwd: str, root: Path, protected: tuple[str, ...]
 ) -> str | None:
     verb, args = _command_verb(seg.tokens)
     mutating_find = verb == "find" and any(a in _FIND_ACTIONS for a in args)
     targets = None if mutating_find else _write_targets(seg, verb, args, cwd, root)
+    allow_git_baseline = False
     if targets is None:
         extra_git: tuple[str, ...] = ()
         if verb in ("git", "git.exe"):
-            _, git_rest, git_cwd = _git_command(args, cwd, root)
+            sub, git_rest, git_cwd = _git_command(args, cwd, root)
+            if (
+                not seg.redirections
+                and sub in ("add", "checkout", "restore")
+                and not any(t == "--output" or t.startswith("--output=") for t in args)
+            ):
+                allow_git_baseline = True
             if git_cwd != (cwd or str(root)):
                 extra_git = tuple(
                     _resolve_under(t.strip("\"'"), git_cwd)
                     for t in git_rest
                     if not t.startswith("-")
                 )
-        candidates: tuple[str, ...] = (
-            *seg.redirections,
-            *seg.tokens[1:],
-            *extra_git,
-            *_inline_code_targets(verb, args),
-        )
+        if verb in ("python", "python3", "py"):
+            c_idx = next(
+                (i for i, a in enumerate(args) if a == "-c" or a.startswith("-c")),
+                None,
+            )
+            if c_idx is not None:
+                inline_tok = args[c_idx]
+                has_inline_code = len(inline_tok) > 2 or c_idx + 1 < len(args)
+                code_str = (
+                    inline_tok[2:]
+                    if len(inline_tok) > 2
+                    else (args[c_idx + 1] if c_idx + 1 < len(args) else "")
+                )
+                extra_args = args[c_idx + (1 if len(inline_tok) > 2 else 2) :]
+                inline_targets = _inline_code_targets(verb, ("-c", code_str))
+                if (
+                    has_inline_code
+                    and not seg.redirections
+                    and not extra_args
+                    and not inline_targets
+                    and not _INLINE_SHELL_MUTATION_RE.search(code_str)
+                    and bool(_INLINE_PYTHON_READONLY_RE.search(code_str))
+                ):
+                    candidates = seg.redirections
+                else:
+                    candidates = (
+                        *seg.redirections,
+                        *seg.tokens[1:],
+                        *inline_targets,
+                        *_quoted_subtokens(code_str),
+                    )
+            else:
+                pos_idx = next(
+                    (i for i, a in enumerate(args) if a == "-" or not a.startswith("-")),
+                    None,
+                )
+                if pos_idx is not None and args[pos_idx] == "-":
+                    candidates = (
+                        *seg.redirections,
+                        *seg.tokens[1:],
+                        *_quoted_subtokens(" ".join(args)),
+                    )
+                elif (
+                    pos_idx is not None
+                    and "-m" not in args[:pos_idx]
+                    and _is_plugin_script(args[pos_idx], cwd, root)
+                ):
+                    candidates = (*seg.redirections, *args[pos_idx + 1 :])
+                else:
+                    candidates = (*seg.redirections, *seg.tokens[1:])
+        else:
+            candidates = (
+                *seg.redirections,
+                *seg.tokens[1:],
+                *extra_git,
+                *_inline_code_targets(verb, args),
+            )
     else:
         candidates = targets
     for tok in candidates:
         category = _is_privileged_target(tok, cwd, root)
+        if category == "baseline" and allow_git_baseline:
+            continue
         if category:
             return (
                 f"shell modification targeting privileged {category} configuration "
@@ -2353,6 +2570,9 @@ _CLAUDE_SUBAGENT_TOOLS = frozenset({"agent", "task"})
 _CLAUDE_NATIVE_TYPES = frozenset({"general-purpose", "explore", "plan", "claude"})
 _ANTIGRAVITY_NATIVE_TYPES = frozenset({"self", "research"})
 _HEAVY_MODEL_TOKENS = frozenset({"fable", "opus", "pro"})
+_HEAVY_SWARM_TOKENS = frozenset(
+    {"opus", "pro", "fable", "carbon", "orchestrator", "argon", "xhigh"}
+)
 _LIGHT_CLAUDE_TOKENS = frozenset({"haiku", "sonnet"})
 _LIGHT_ANTIGRAVITY_MODELS = frozenset({"flash", "flash_lite", "flash-lite"})
 _SWARM_READONLY_ACTIONS = frozenset({"status", "models", "title", "kill"})
@@ -2381,6 +2601,25 @@ def _is_light_antigravity(raw_model: str, tokens: set[str]) -> bool:
     return cleaned in _LIGHT_ANTIGRAVITY_MODELS or "flash" in tokens
 
 
+def _is_light_swarm_model(raw_model: str, tokens: set[str]) -> bool:
+    cleaned = raw_model.strip().lower()
+    if not cleaned or cleaned == "inherit":
+        return False
+    if tokens & _HEAVY_SWARM_TOKENS:
+        return False
+    if cleaned in _LIGHT_ANTIGRAVITY_MODELS or "flash" in tokens:
+        return True
+    if "hydrogen" in tokens:
+        return True
+    if "neon" in tokens:
+        return "low" in tokens or "medium" in tokens
+    if "haiku" in tokens:
+        return True
+    if "sonnet" in tokens:
+        return "low" in tokens or "medium" in tokens
+    return False
+
+
 def subagent_routing(event: Event, config_path: Path | None = None) -> str | None:
     """Guard 7: require light models for native subagents, researcher, implementer, and swarm."""
     if event.kind != "subagent":
@@ -2397,9 +2636,13 @@ def subagent_routing(event: Event, config_path: Path | None = None) -> str | Non
         action = (event.action or "").strip().lower()
         if action in _SWARM_READONLY_ACTIONS:
             return None
-        if not _is_light_antigravity(raw_model, tokens):
+        if not _is_light_swarm_model(raw_model, tokens):
             act = event.action or "unspecified"
-            return f"swarm action `{act}` requires an explicit light model (flash or flash_lite)."
+            return (
+                f"swarm action `{act}` requires an explicit light model "
+                "(e.g. gemini-4-hydrogen-medium, gemini-4-hydrogen-low, "
+                "claude-sonnet-5-5-medium, or flash)."
+            )
         return None
 
     if not event.subagent_type:
@@ -2539,6 +2782,22 @@ def _check_git_workflow_push(rest: Sequence[str], target_dir: Path) -> str | Non
 
 _HISTORY_SUBCOMMANDS = frozenset({"merge", "pull", "rebase", "cherry-pick", "revert", "am"})
 _HISTORY_EXIT_FLAGS = frozenset({"--abort", "--quit"})
+_FF_ONLY_CONFLICTING_FLAGS = frozenset({"--no-ff", "--rebase", "-r"})
+
+
+def _is_ff_only_pull(sub: str, rest: Sequence[str]) -> bool:
+    """True when `git pull` sets `--ff-only` before `--` without conflicting flags or `$`."""
+    if sub != "pull" or any("$" in tok or "`" in tok for tok in rest):
+        return False
+    has_ff_only = False
+    for tok in rest:
+        if tok == "--":
+            break
+        if tok == "--ff-only":
+            has_ff_only = True
+        elif tok in _FF_ONLY_CONFLICTING_FLAGS or tok.startswith("--rebase="):
+            return False
+    return has_ff_only
 
 
 def _check_history_target(sub: str, target_dir: Path) -> str | None:
@@ -2605,6 +2864,8 @@ def git_workflow(event: Event, root: Path = REPO_ROOT) -> str | None:
                 )
             target_dir = Path(_normalize_input_path(git_cwd))
             if sub == "commit" or sub in _HISTORY_SUBCOMMANDS:
+                if sub in _HISTORY_SUBCOMMANDS and _is_ff_only_pull(sub, rest):
+                    continue
                 reason = _check_history_target(sub, target_dir)
                 if reason:
                     return reason

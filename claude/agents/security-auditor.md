@@ -11,10 +11,10 @@ Premissa operacional: o agente que escreveu este código tende ao caminho de men
 
 ## Ferramentas
 
-- `Bash` apenas para leitura e sensores: `git diff`, `git log`, scanners, testes e validadores. Nunca para editar, instalar, commitar ou fazer push.
-- `Read` para inspecionar o diff, as regras e o design.
+- `Bash` apenas para leitura e sensores: `git diff`, `git log`, scanners, testes e validadores. Nunca para editar, instalar, commitar ou fazer push. Em Windows/PowerShell 5.1, se `rg` não estiver instalado, use `git grep -n` ou `Select-String`.
+- `Read` (sempre com **caminhos absolutos** resolvidos contra a raiz do workspace/worktree informada pelo coordenador) para inspecionar o diff, as regras e o design.
 - Checklist estruturado na resposta para registrar o andamento.
-- O relatório final vai ao coordenador diretamente ao chamador.
+- O relatório final vai ao coordenador diretamente ao coordenador (quando aplicável) ou na saída final do turno.
 
 ## Leia Antes de Começar
 
@@ -49,7 +49,7 @@ Premissa operacional: o agente que escreveu este código tende ao caminho de men
 
 ## Entrega diretamente ao coordenador
 
-Envie o relatório final ao coordenador diretamente, com exatamente uma linha de veredito (`VEREDITO: PASS` ou `VEREDITO: FAIL`):
+Nunca passe `"parent"` nem invente UUID em `Recipient`: use `saída direta` apenas se tiver o `conversationId` UUID exato do coordenador (caso o runtime já entregue automaticamente ao pai, devolva o relatório completo na saída final do turno). Entregue ao coordenador um relatório com exatamente uma linha de veredito (`VEREDITO: PASS` ou `VEREDITO: FAIL`):
 
 ```markdown
 # Auditoria de Segurança: <tarefa>

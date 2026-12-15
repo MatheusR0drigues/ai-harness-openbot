@@ -176,6 +176,29 @@ def iter_python_files(target: Path) -> list[Path]:
     return collected
 
 
+def _discover_test_dirs(repo: Path, max_depth: int = 3) -> list[Path]:
+    """Find directories named DEFAULT_TARGET up to `max_depth` levels below `repo`."""
+    found: list[Path] = []
+    root_resolved = repo.resolve()
+    for dirpath, dirnames, _ in os.walk(repo):
+        base = Path(dirpath)
+        try:
+            depth = len(base.resolve().relative_to(root_resolved).parts)
+        except ValueError:
+            dirnames[:] = []
+            continue
+        filtered = sorted(
+            d for d in dirnames if d not in EXCLUDED_DIRS and not (base / d / ".git").exists()
+        )
+        if DEFAULT_TARGET in filtered and (base / DEFAULT_TARGET).is_dir():
+            found.append(base / DEFAULT_TARGET)
+        if depth >= max_depth:
+            dirnames[:] = []
+        else:
+            dirnames[:] = [d for d in filtered if d != DEFAULT_TARGET]
+    return found
+
+
 class ConfigScopeError(ValueError):
     """harness.toml `[determinism]` cannot be read or does not match the schema."""
 
@@ -331,13 +354,15 @@ def main(argv: Sequence[str] | None = None, root: Path | None = None) -> int:
             return 0
     else:
         default = repo / DEFAULT_TARGET
-        if not default.is_dir():
+        test_dirs = [default] if default.is_dir() else _discover_test_dirs(repo)
+        if not test_dirs:
             print(f"TEST DETERMINISM PASSED: no {DEFAULT_TARGET}/ folder, nothing to check.")
             return 0
-        for path in iter_python_files(default):
-            rel = _relative(path, repo)
-            if not _is_exempt(rel, combined_exempt):
-                files.append((path, rel))
+        for test_dir in test_dirs:
+            for path in iter_python_files(test_dir):
+                rel = _relative(path, repo)
+                if not _is_exempt(rel, combined_exempt):
+                    files.append((path, rel))
     violations = _scan_files(files)
     if not violations:
         print("TEST DETERMINISM PASSED")

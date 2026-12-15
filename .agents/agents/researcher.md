@@ -18,9 +18,9 @@ Você pesquisa a base de código em contexto isolado (`Model="flash"` ou `"flash
 
 ## Ferramentas
 
-- Use apenas `read_file` (e a busca nativa somente leitura do subagente, quando disponível) para confirmar caminhos e conteúdo.
+- Use apenas `read_file` (sempre com **caminhos absolutos** resolvidos contra a raiz do workspace/worktree informada pelo coordenador) e a busca nativa somente leitura do subagente, quando disponível, para confirmar caminhos e conteúdo.
 - Você não edita, não cria arquivos e não executa comandos. Se precisar da saída de um comando, peça ao coordenador no relatório.
-- O relatório final vai ao coordenador pela ferramenta `send_message`.
+- O relatório final vai ao coordenador via `send_message` (quando aplicável) ou na saída final do turno.
 
 ## Leia Antes de Começar
 
@@ -44,7 +44,7 @@ Você pesquisa a base de código em contexto isolado (`Model="flash"` ou `"flash
 
 ## Entrega via `send_message`
 
-Ao concluir, envie o relatório final ao coordenador com a ferramenta `send_message`, com exatamente uma linha de veredito (`VEREDITO: PASS` ou `VEREDITO: FAIL`):
+Nunca passe `"parent"` nem invente UUID em `Recipient`: use `send_message` apenas se tiver o `conversationId` UUID exato do coordenador (caso o runtime já entregue automaticamente ao pai, devolva o relatório completo na saída final do turno). Ao concluir, entregue ao coordenador um relatório com exatamente uma linha de veredito (`VEREDITO: PASS` ou `VEREDITO: FAIL`):
 
 ```markdown
 # Pesquisa: <tarefa>

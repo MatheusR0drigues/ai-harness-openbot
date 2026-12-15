@@ -21,7 +21,7 @@ Quatro fases em ordem: `Specify -> Design -> Tasks -> Implement`. Nunca inicie u
 | Implementação | subagente `implementer` | `flash` (escala para `inherit` após 1ª falha) | executa uma tarefa por vez, com testes primeiro |
 | Avaliação | subagente `code-reviewer` (+ `security-auditor` se sensível) | `inherit` (`pro`) | revisão independente com `VEREDITO: PASS` ou `VEREDITO: FAIL` |
 
-Você atua como coordenador: delega aos subagentes, grava os documentos, executa os gates e pede aprovação ao usuário. Os subagentes devolvem seus relatórios via `send_message`. Sem suporte a subagentes, execute os papéis em sequência lendo o arquivo de cada um como instrução de papel e releia o diff do zero na avaliação (regra `behavior.md`, seção 8).
+Você atua como coordenador: delega aos subagentes passando sempre o **caminho absoluto da worktree/workspace** (para uso obrigatório em `read_file`/`edit_file`/`write_file`), grava os documentos, executa os gates e pede aprovação ao usuário. Os subagentes devolvem seus relatórios via `send_message` (usando apenas o `conversationId` UUID exato do coordenador, nunca `"parent"` nem UUID inventado; ou devolvendo o relatório completo na saída final do turno quando o runtime já entrega automaticamente ao pai). Sem suporte a subagentes, execute os papéis em sequência lendo o arquivo de cada um como instrução de papel e releia o diff do zero na avaliação (regra `behavior.md`, seção 8).
 
 - **Teto de concorrência:** limite a concorrência a no máximo `3` subagentes somente leitura simultâneos (`researcher` ou `Explore`) para perguntas disjuntas. Na fase `Implement`, use estritamente `1` subagente `implementer` por vez (1 tarefa por vez em ordem sequencial). Proibido paralelismo em lote mecânico.
 
@@ -33,10 +33,11 @@ Você atua como coordenador: delega aos subagentes, grava os documentos, executa
 
 ## 0. Preparação
 
-1. Escolha um nome kebab-case para a feature (por exemplo `exportar-relatorio`).
-2. Crie `specs/<feature>/` na raiz do repositório.
-3. Copie os modelos de `resources/` desta skill: `requirements.md`, `design.md`, `tasks.md` e `progress.md`. Para bug em caminho crítico, use também `bugfix.md` (skill `fix-bug`).
-4. Delegue ao `researcher` o mapeamento de arquivos, contratos e riscos, em paralelo ao `planner` quando as perguntas forem independentes.
+1. Se o `Plan Mode` nativo estiver ativo, feche o plano via `exit_plan_mode` antes de gravar `specs/<feature>/`.
+2. Escolha um nome kebab-case para a feature (por exemplo `exportar-relatorio`).
+3. Crie `specs/<feature>/` na raiz do repositório.
+4. Copie os modelos de `resources/` desta skill: `requirements.md`, `design.md`, `tasks.md` e `progress.md`. Para bug em caminho crítico, use também `bugfix.md` (skill `fix-bug`).
+5. Delegue ao `researcher` o mapeamento de arquivos, contratos e riscos, em paralelo ao `planner` quando as perguntas forem independentes.
 
 ## 1. Specify -> `requirements.md`
 
@@ -69,7 +70,7 @@ Você atua como coordenador: delega aos subagentes, grava os documentos, executa
 
 ## 4. Implement
 
-- Delegue ao `implementer` em `Model="flash"` uma tarefa por vez, em ordem, com as dependências concluídas.
+- Delegue ao `implementer` em `Model="flash"` uma tarefa por vez, em ordem, com as dependências concluídas e o caminho absoluto da worktree. O par TDD **Red -> Green** de cada tarefa (escreve o teste -> vê falhar -> implementa -> roda `verify --fast` verde) ocorre inteiro dentro do mesmo turno do `implementer` antes de encerrar.
 - Se `verify --fast` falhar 1 vez no modelo leve, escale a 2ª tentativa para `Model="inherit"` (`pro`) levando o erro do sensor; na 2ª falha consecutiva da mesma abordagem, pare pelo ciclo anti-loop, registre em `progress.md` e mude a estratégia ou pergunte ao usuário.
 - Entre tarefas: `python scripts/harness/verify.py --fast` verde antes de seguir (sem kit local, os testes e lint rápidos do projeto).
 - Ao fim de cada tarefa, marque-a como `[x]` em `tasks.md`, atualize o bloco ativo de `progress.md` (paginação: mantenha o estado atual enxuto no topo) e faça `git commit` na branch de feature após `verify --fast` verde.

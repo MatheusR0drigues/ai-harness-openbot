@@ -164,6 +164,8 @@ def scan_files(
     findings: list[Finding] = []
     for path in files:
         rel = check_secrets.relative(path, root)
+        if ".tmp.driveupload" in rel.split("/"):
+            continue
         if not path.is_file() or check_secrets.is_excluded(rel, path.name, exempt):
             continue
         if check_secrets.is_sensitive_file(path.name) or not is_included(rel, include):

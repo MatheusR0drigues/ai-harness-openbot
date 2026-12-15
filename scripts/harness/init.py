@@ -252,10 +252,15 @@ def check_target(source: Path, target: Path) -> Path:
         )
     gemini = (Path.home() / ".gemini").resolve()
     if resolved == gemini or _is_within(resolved, gemini):
-        raise InitError(
-            "refusing to write under `~/.gemini/`: the global OpenBot configuration is "
-            "installed by the human (Stage 4), never by `cli.py init`"
+        wt_root = (Path.home() / ".gemini" / "antigravity" / "worktrees").resolve()
+        is_antigravity_worktree = (
+            _is_within(resolved, wt_root) and resolved != wt_root and (resolved / ".git").exists()
         )
+        if not is_antigravity_worktree:
+            raise InitError(
+                "refusing to write under `~/.gemini/`: the global OpenBot configuration is "
+                "installed by the human (Stage 4), never by `cli.py init`"
+            )
     return resolved
 
 
@@ -1020,6 +1025,11 @@ def main(
             "was written. Re-run with `--force` to overwrite them (project-owned files are never "
             "overwritten)."
         )
+        if options.dry_run:
+            print(
+                "Dry-run found conflict(s) in kit-owned files; re-run with --force to upgrade kit "
+                "files (project-owned files are kept)."
+            )
         return 1
     if options.dry_run:
         return 0

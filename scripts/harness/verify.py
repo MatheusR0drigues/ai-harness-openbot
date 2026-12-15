@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import os
+import shutil
 
 # Bandit B404: the harness runs the gate tools declared in its config (argv lists, no shell).
 import subprocess  # nosec B404
@@ -31,6 +32,8 @@ from pathlib import Path
 import check_secrets
 import config
 from config import ConfigError, Gate
+
+sys.dont_write_bytecode = True
 
 REPO_ROOT = config.REPO_ROOT
 MAX_LINES = 40
@@ -46,6 +49,16 @@ STALE_SHIM_HINT = (
     "The virtual-environment shim is stale. Run `python scripts/harness/doctor.py`, then "
     "`uv sync --reinstall`."
 )
+TERRAFORM_INIT_HINT = (
+    "Worktree Terraform plugins/modules are not initialized. "
+    "Run `terraform -chdir=<dir> init -backend=false`."
+)
+NODE_MODULES_HINT = (
+    "Worktree Node dependencies are missing. "
+    "Run `npm ci` (or `pnpm install --frozen-lockfile`) in the frontend directory."
+)
+_PYTHON_TOOLS = frozenset({"python", "python3"})
+_PYTHON_MODULE_TOOLS = frozenset({"pytest", "ruff", "pyright"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,27 +103,84 @@ def resolve_command(
     return resolved
 
 
+def _venv_tool_path(cwd: Path, tool: str) -> Path:
+    if os.name == "nt":
+        return cwd / ".venv" / "Scripts" / f"{tool}.exe"
+    return cwd / ".venv" / "bin" / tool
+
+
+def _fallback_uv_command(command: Sequence[str], cwd: Path) -> list[str] | None:
+    if len(command) < 3 or command[0] != "uv" or command[1] != "run":
+        return None
+    idx = 2
+    while idx < len(command) and command[idx].startswith("-"):
+        idx += 1
+    if idx >= len(command):
+        return None
+    tool = command[idx]
+    tail = list(command[idx + 1 :])
+    if tool in _PYTHON_TOOLS:
+        return [sys.executable, *tail]
+    venv_bin = _venv_tool_path(cwd, tool)
+    if venv_bin.is_file():
+        return [str(venv_bin), *tail]
+    if tool in _PYTHON_MODULE_TOOLS:
+        return [sys.executable, "-m", tool, *tail]
+    resolved = shutil.which(tool)
+    if resolved is not None:
+        return [resolved, *tail]
+    return None
+
+
+def _run_subprocess(command: Sequence[str], timeout: int, cwd: Path) -> RunResult:
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    # Bandit B603: argv list from harness/core.toml, harness.toml or a pack, never a shell.
+    completed = subprocess.run(  # nosec B603
+        list(command),
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
+    return RunResult(completed.returncode, completed.stdout + completed.stderr)
+
+
 def subprocess_runner(command: Sequence[str], timeout: int, *, cwd: Path = REPO_ROOT) -> RunResult:
     try:
-        # Bandit B603: argv list from harness/core.toml, harness.toml or a pack, never a shell.
-        completed = subprocess.run(  # nosec B603
-            list(command),
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            check=False,
-        )
+        return _run_subprocess(command, timeout, cwd)
     except subprocess.TimeoutExpired:
         return RunResult(TIMEOUT_EXIT, f"command timed out after {timeout}s")
-    except FileNotFoundError:
+    except (FileNotFoundError, PermissionError) as exc:
+        fallback = _fallback_uv_command(command, cwd)
+        if fallback is not None:
+            try:
+                return _run_subprocess(fallback, timeout, cwd)
+            except subprocess.TimeoutExpired:
+                return RunResult(TIMEOUT_EXIT, f"command timed out after {timeout}s")
+            except FileNotFoundError:
+                return RunResult(
+                    NOT_FOUND_EXIT,
+                    f"executable `{fallback[0]}` not found; install it or fix the gate command",
+                )
+            except PermissionError as fb_exc:
+                return RunResult(
+                    NOT_FOUND_EXIT,
+                    f"permission denied executing `{fallback[0]}`: {fb_exc}",
+                )
+        cmd_name = command[0] if command else ""
+        if isinstance(exc, FileNotFoundError):
+            return RunResult(
+                NOT_FOUND_EXIT,
+                f"executable `{cmd_name}` not found; install it or fix the gate command",
+            )
         return RunResult(
             NOT_FOUND_EXIT,
-            f"executable `{command[0]}` not found; install it or fix the gate command",
+            f"permission denied executing `{cmd_name}`: {exc}",
         )
-    return RunResult(completed.returncode, completed.stdout + completed.stderr)
 
 
 def select_gates(gates: Sequence[Gate], fast: bool, group: str = "") -> tuple[Gate, ...]:
@@ -170,8 +240,20 @@ def format_failure(gate: Gate, result: RunResult, max_lines: int = MAX_LINES) ->
     ]
     if len(lines) > max_lines:
         report.append(f"... ({len(lines) - max_lines} more lines truncated)")
-    if STALE_SHIM in result.output.lower():
-        report += ["--- environment diagnosis ---", STALE_SHIM_HINT]
+    lowered = result.output.lower()
+    diagnoses: list[str] = []
+    if STALE_SHIM in lowered:
+        diagnoses.append(STALE_SHIM_HINT)
+    if (
+        "module not installed" in lowered
+        or "missing or corrupted provider plugins" in lowered
+        or 'run "terraform init"' in lowered
+    ):
+        diagnoses.append(TERRAFORM_INIT_HINT)
+    if "cannot find module" in lowered and "node_modules" in lowered:
+        diagnoses.append(NODE_MODULES_HINT)
+    if diagnoses:
+        report += ["--- environment diagnosis ---", *diagnoses]
     report += ["--- fix hint ---", gate.hint, RERUN]
     return "\n".join(report)
 

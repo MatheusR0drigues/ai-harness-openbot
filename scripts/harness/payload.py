@@ -39,6 +39,13 @@ KNOWN_KINDS: dict[str, str] = {
     "swarm": "subagent",
     "Agent": "subagent",
     "Task": "subagent",
+    "update_steps": "other",
+    "update_focus": "other",
+    "manage_task": "other",
+    "manage_subagents": "other",
+    "ask_question": "other",
+    "swarm_wait": "other",
+    "read_board": "other",
 }
 SHELL_HINT = re.compile(r"bash|shell|pwsh|powershell|command|exec|terminal", re.IGNORECASE)
 WRITE_HINT = re.compile(r"write|replace|append|delete|edit|patch|move|rename|relocate", re.I)

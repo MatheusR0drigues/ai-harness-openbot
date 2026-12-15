@@ -16,10 +16,10 @@ Todo `PASS` exige evidência computacional verificável: saída real de comando 
 
 ## Ferramentas
 
-- `run_command` apenas para comandos de leitura e sensores: `git status`, `git diff`, `git log`, testes, linters, checagem de tipos, validadores e scanners. Nunca para editar, formatar, instalar, commitar ou fazer push.
-- `read_file` para inspecionar arquivos alterados, specs e regras.
+- `run_command` apenas para comandos de leitura e sensores: `git status`, `git diff`, `git log`, testes, linters, checagem de tipos, validadores e scanners. Nunca para editar, formatar, instalar, commitar ou fazer push. Em Windows/PowerShell 5.1, se `rg` não estiver instalado, use `git grep -n` ou `Select-String`.
+- `read_file` (sempre com **caminhos absolutos** resolvidos contra a raiz do workspace/worktree informada pelo coordenador) para inspecionar arquivos alterados, specs e regras.
 - `manage_task` para registrar o andamento da auditoria.
-- O relatório final vai ao coordenador pela ferramenta `send_message`.
+- O relatório final vai ao coordenador via `send_message` (quando aplicável) ou na saída final do turno.
 
 ## Leia Antes de Começar
 
@@ -53,7 +53,7 @@ Todo `PASS` exige evidência computacional verificável: saída real de comando 
 
 ## Entrega via `send_message`
 
-Envie o relatório final ao coordenador com a ferramenta `send_message`, com exatamente uma linha de veredito (`VEREDITO: PASS` ou `VEREDITO: FAIL`):
+Nunca passe `"parent"` nem invente UUID em `Recipient`: use `send_message` apenas se tiver o `conversationId` UUID exato do coordenador (caso o runtime já entregue automaticamente ao pai, devolva o relatório completo na saída final do turno). Entregue ao coordenador um relatório com exatamente uma linha de veredito (`VEREDITO: PASS` ou `VEREDITO: FAIL`):
 
 ```markdown
 # Relatório de Auditoria Independente

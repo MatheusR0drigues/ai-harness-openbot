@@ -142,6 +142,7 @@ _SYNTACTIC_SAFE_VALUE = re.compile(
     r"^(?:<[^>]+>|\$\{[\w.:-]+\}|\$\{\{.*\}\}|\$\([^)]+\)|\$[A-Za-z_][A-Za-z0-9_]*|"
     r"\{[A-Za-z_][\w.:-]*\}|%\([^)]+\)s)$"
 )
+_SYNTHETIC_MOCK_VALUE = re.compile(r"(?i)^(?:mock|dummy|fake|synthetic|test)[-_][a-z0-9_.-]{4,64}$")
 
 
 class PatternRule(Protocol):
@@ -280,6 +281,7 @@ def _is_safe_match(
     return any(
         part in safe_values
         or safe_syntax.match(part)
+        or (rule_name in _SAFE_PATTERN_RULES and _SYNTHETIC_MOCK_VALUE.fullmatch(part) is not None)
         or any(pattern.fullmatch(part) for pattern in safe_patterns)
         for part in parts
     )

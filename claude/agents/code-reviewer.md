@@ -15,10 +15,10 @@ Todo `PASS` exige evidência computacional verificável: saída real de comando 
 
 ## Ferramentas
 
-- `Bash` apenas para comandos de leitura e sensores: `git status`, `git diff`, `git log`, testes, linters, checagem de tipos, validadores e scanners. Nunca para editar, formatar, instalar, commitar ou fazer push.
-- `Read` para inspecionar arquivos alterados, specs e regras.
+- `Bash` apenas para comandos de leitura e sensores: `git status`, `git diff`, `git log`, testes, linters, checagem de tipos, validadores e scanners. Nunca para editar, formatar, instalar, commitar ou fazer push. Em Windows/PowerShell 5.1, se `rg` não estiver instalado, use `git grep -n` ou `Select-String`.
+- `Read` (sempre com **caminhos absolutos** resolvidos contra a raiz do workspace/worktree informada pelo coordenador) para inspecionar arquivos alterados, specs e regras.
 - Checklist estruturado na resposta para registrar o andamento.
-- O relatório final vai ao coordenador diretamente ao chamador.
+- O relatório final vai ao coordenador diretamente ao coordenador (quando aplicável) ou na saída final do turno.
 
 ## Leia Antes de Começar
 
@@ -52,7 +52,7 @@ Todo `PASS` exige evidência computacional verificável: saída real de comando 
 
 ## Entrega diretamente ao coordenador
 
-Envie o relatório final ao coordenador diretamente, com exatamente uma linha de veredito (`VEREDITO: PASS` ou `VEREDITO: FAIL`):
+Nunca passe `"parent"` nem invente UUID em `Recipient`: use `saída direta` apenas se tiver o `conversationId` UUID exato do coordenador (caso o runtime já entregue automaticamente ao pai, devolva o relatório completo na saída final do turno). Entregue ao coordenador um relatório com exatamente uma linha de veredito (`VEREDITO: PASS` ou `VEREDITO: FAIL`):
 
 ```markdown
 # Relatório de Auditoria Independente

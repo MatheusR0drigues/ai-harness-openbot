@@ -6,9 +6,6 @@
   "suggestedPrompts": [
     "Executar esta tarefa focalizada no fluxo Tier 1 (spec-fast-track)",
     "Iniciar uma nova feature complexa com o fluxo spec-driven (Tier 2)",
-    "Mapear este repositório com economia de tokens (repo-map)",
-    "Revisar as alterações atuais com veredito PASS ou FAIL",
-    "Corrigir um bug começando pelo teste de regressão",
-    "Instalar e configurar o harness local e packs neste repositório"
+    "Revisar as alterações atuais com veredito PASS ou FAIL"
   ]
 }
