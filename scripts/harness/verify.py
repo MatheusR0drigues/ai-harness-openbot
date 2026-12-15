@@ -133,7 +133,7 @@ def _fallback_uv_command(command: Sequence[str], cwd: Path) -> list[str] | None:
 
 
 def _run_subprocess(command: Sequence[str], timeout: int, cwd: Path) -> RunResult:
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
     # Bandit B603: argv list from harness/core.toml, harness.toml or a pack, never a shell.
     completed = subprocess.run(  # nosec B603
         list(command),

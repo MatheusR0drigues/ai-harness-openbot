@@ -784,7 +784,16 @@ def parse_args(argv: Sequence[str]) -> tuple[str, str]:
     return event, agent
 
 
+def _escape_unencodable_output() -> None:
+    """Hook output may hold characters a legacy Windows code page cannot encode: escape them."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(errors="backslashreplace")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    _escape_unencodable_output()
     event, agent = parse_args(sys.argv[1:] if argv is None else argv)
     raw = sys.stdin.buffer.read().decode("utf-8-sig", errors="replace")
     response = run(agent, event, raw)

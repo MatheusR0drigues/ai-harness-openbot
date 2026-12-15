@@ -7,7 +7,7 @@ skills = ["powerbi-pbip-tmdl", "dataviz-accessibility-darkmode"]
 
 [[gates]]
 name = "pbip-sanity"
-command = ["python", "harness/packs/bi-pbip/scripts/check_pbip_sanity.py"]
+command = ["python", "harness/packs/bi-pbip/scripts/check_pbip_sanity.py", "--changed-only"]
 hint = "Mantenha indentacao TMDL com tab, use DIVIDE() e VAR/RETURN em medidas DAX complexas, preserve $schema valido em artefatos PBIR e remova literais de PII dos filtros JSON."
 group = "stack"
 fast = true

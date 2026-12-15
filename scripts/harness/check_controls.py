@@ -16,6 +16,8 @@ Exit code: 0 when the baseline holds, 1 otherwise.
 
 from __future__ import annotations
 
+# Bandit B404: fixed-argv `git grep` only, never a shell.
+import subprocess  # nosec B404
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -75,14 +77,59 @@ def check(cfg: HarnessConfig, guard_names: Sequence[str]) -> list[str]:
     return problems
 
 
+def _git_marker_candidates(root: Path) -> list[Path] | None:
+    """Use `git grep` to list only files containing any exception marker; None if unavailable."""
+    if not (root / ".git").exists():
+        return None
+    cmd = [
+        "git",
+        "-c",
+        "core.fsmonitor=false",
+        "-C",
+        str(root),
+        "grep",
+        "-l",
+        "-z",
+        "-F",
+        "-I",
+        "--untracked",
+    ]
+    for marker in MARKERS:
+        cmd.extend(["-e", marker])
+    try:
+        # Bandit B603, B607: fixed argv without a shell; `git` is the user's own tool on PATH.
+        completed = subprocess.run(  # nosec B603 B607
+            cmd,
+            capture_output=True,
+            timeout=check_secrets.GIT_TIMEOUT,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode == 1:
+        return []
+    if completed.returncode != 0:
+        return None
+    paths: list[Path] = []
+    for entry in completed.stdout.decode("utf-8", errors="replace").split("\0"):
+        if not entry:
+            continue
+        if ".claude/worktrees/" in entry.replace("\\", "/"):
+            continue
+        paths.append(root / entry)
+    return paths
+
+
 def count_markers(root: Path, exempt: Sequence[str] = ()) -> dict[str, int]:
     """How many exception markers each file carries, so silent weakening is visible."""
     counts: dict[str, int] = {}
-    for path in check_secrets.expand_targets([], root):
+    candidates = _git_marker_candidates(root)
+    paths = check_secrets.expand_targets([], root) if candidates is None else candidates
+    for path in paths:
         rel = check_secrets.relative(path, root)
-        if not path.is_file() or check_secrets.is_excluded(rel, path.name, exempt):
+        if check_secrets.is_excluded(rel, path.name, exempt):
             continue
-        if check_secrets.is_sensitive_file(path.name):
+        if check_secrets.is_sensitive_file(path.name) or not path.is_file():
             continue
         text = check_secrets.read_text_file(path)
         if text is None:

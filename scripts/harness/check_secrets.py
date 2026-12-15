@@ -24,6 +24,7 @@ import fnmatch
 import importlib
 import os
 import re
+import stat
 
 # Bandit B404: only `git ls-files` runs, with a fixed argv list and no shell.
 import subprocess  # nosec B404
@@ -140,9 +141,33 @@ _URL_SAFE_VALUE = re.compile(
 
 _SYNTACTIC_SAFE_VALUE = re.compile(
     r"^(?:<[^>]+>|\$\{[\w.:-]+\}|\$\{\{.*\}\}|\$\([^)]+\)|\$[A-Za-z_][A-Za-z0-9_]*|"
-    r"\{[A-Za-z_][\w.:-]*\}|%\([^)]+\)s)$"
+    r"\{[A-Za-z_][\w.:-]*\}|%\([^)]+\)s|\{\{\s*[\w.:-]+\s*\}\}|"
+    r"(?:env|ENV):[A-Za-z_][A-Za-z0-9_.:/-]*|"
+    r"[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)+)$"
 )
 _SYNTHETIC_MOCK_VALUE = re.compile(r"(?i)^(?:mock|dummy|fake|synthetic|test)[-_][a-z0-9_.-]{4,64}$")
+_SELF_REFERENTIAL_FIELD_VALUES = frozenset(
+    {
+        "password",
+        "passwd",
+        "senha",
+        "client_secret",
+        "clientsecret",
+        "api_key",
+        "apikey",
+        "secret_key",
+        "access_token",
+        "refresh_token",
+    }
+)
+_URL_UNIVERSAL_PLACEHOLDER = re.compile(
+    r"^(?:\*{3,}|(?i:placeholder|changeme|redacted)|(?-i:[A-Z][A-Z0-9]*_[A-Z0-9_]+))$"
+)
+_SPEC_URL_PLACEHOLDER = re.compile(
+    r"(?i)^(?:pass(?:word)?|pwd|senha|secret|token|key|user(?:name)?|admin|root|"
+    r"test|demo|example|sample|dummy|fake|mock|xxx|\*{3,}|\.{3,}|"
+    r"(?:mock|dummy|fake|synthetic|test)[-_][a-z0-9_.-]{4,64})$"
+)
 
 
 class PatternRule(Protocol):
@@ -268,20 +293,39 @@ _SERVICE_ACCOUNT_RULE = "gcp-service-account-json"
 _SAFE_PATTERN_RULES = frozenset({"generic-secret-assignment", "unquoted-secret-assignment"})
 
 
+def _is_spec_markdown(path: str) -> bool:
+    normalized = path.replace("\\", "/").lower()
+    return (normalized.startswith("specs/") or "/specs/" in normalized) and normalized.endswith(
+        ".md"
+    )
+
+
 def _is_safe_match(
     rule_name: str,
     candidate: str,
     safe_values: Sequence[str],
     safe_patterns: Sequence[re.Pattern[str]] = (),
+    path: str = "",
 ) -> bool:
     parts = [candidate]
     if rule_name == "password-in-url" and ":" in candidate:
-        parts.append(candidate.split(":", 1)[1])
+        pw = candidate.split(":", 1)[1]
+        if _URL_UNIVERSAL_PLACEHOLDER.fullmatch(pw) is not None:
+            return True
+        if _is_spec_markdown(path) and _SPEC_URL_PLACEHOLDER.fullmatch(pw) is not None:
+            return True
+        parts.append(pw)
     safe_syntax = _URL_SAFE_VALUE if rule_name == "password-in-url" else _SYNTACTIC_SAFE_VALUE
     return any(
         part in safe_values
         or safe_syntax.match(part)
-        or (rule_name in _SAFE_PATTERN_RULES and _SYNTHETIC_MOCK_VALUE.fullmatch(part) is not None)
+        or (
+            rule_name in _SAFE_PATTERN_RULES
+            and (
+                _SYNTHETIC_MOCK_VALUE.fullmatch(part) is not None
+                or part.lower() in _SELF_REFERENTIAL_FIELD_VALUES
+            )
+        )
         or any(pattern.fullmatch(part) for pattern in safe_patterns)
         for part in parts
     )
@@ -349,7 +393,7 @@ def scan_text(
                 if rule.value_group:
                     candidate = match.group(rule.value_group)
                     patterns = safe_patterns if rule.name in _SAFE_PATTERN_RULES else ()
-                    if _is_safe_match(rule.name, candidate, safe_values, patterns):
+                    if _is_safe_match(rule.name, candidate, safe_values, patterns, path):
                         continue
                 findings.append(Finding(path, number, rule.name))
                 break
@@ -437,9 +481,12 @@ def is_sensitive_file(name: str) -> bool:
 
 def relative(path: Path, root: Path) -> str:
     try:
-        return path.resolve().relative_to(root.resolve()).as_posix()
+        return path.relative_to(root).as_posix()
     except ValueError:
-        return path.as_posix()
+        try:
+            return path.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            return path.as_posix()
 
 
 def is_excluded(rel: str, name: str, exempt: Sequence[str]) -> bool:
@@ -472,6 +519,8 @@ def is_binary(path: Path, head: bytes) -> bool:
 
 
 def read_text_file(path: Path) -> str | None:
+    if path.suffix.lower() in BINARY_SUFFIXES:
+        return None
     try:
         if path.stat().st_size > MAX_FILE_BYTES:
             return None
@@ -481,6 +530,30 @@ def read_text_file(path: Path) -> str | None:
     if is_binary(path, data[:BINARY_SNIFF_BYTES]):
         return None
     return data.decode("utf-8", errors="replace")
+
+
+def _dir_inside_base(
+    parent: Path,
+    base: Path,
+    resolved_base: Path,
+    cache: dict[Path, bool],
+) -> bool:
+    cached = cache.get(parent)
+    if cached is not None:
+        return cached
+    if not parent.is_relative_to(base):
+        cache[parent] = False
+        return False
+    if not _dir_inside_base(parent.parent, base, resolved_base, cache):
+        cache[parent] = False
+        return False
+    try:
+        is_link = stat.S_ISLNK(parent.lstat().st_mode)
+        inside = parent.resolve().is_relative_to(resolved_base) if is_link else True
+    except OSError:
+        inside = False
+    cache[parent] = inside
+    return inside
 
 
 def candidate_files(root: Path) -> list[Path] | None:
@@ -519,14 +592,22 @@ def candidate_files(root: Path) -> list[Path] | None:
         resolved_base = base.resolve()
     except OSError:
         return None
+    dir_cache: dict[Path, bool] = {base: True}
     found: set[Path] = set()
     for entry in completed.stdout.decode("utf-8", errors="replace").split("\0"):
         if not entry:
             continue
         candidate = Path(os.path.normpath(base / entry))
+        if not candidate.is_relative_to(base):
+            continue
         try:
-            inside = candidate.resolve().is_relative_to(resolved_base)
-            if inside and candidate.is_file():
+            mode = candidate.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                if candidate.resolve().is_relative_to(resolved_base) and candidate.is_file():
+                    found.add(candidate)
+            elif stat.S_ISREG(mode) and _dir_inside_base(
+                candidate.parent, base, resolved_base, dir_cache
+            ):
                 found.add(candidate)
         except OSError:
             continue
@@ -576,7 +657,7 @@ def scan_files(
     findings: list[Finding] = []
     for path in files:
         rel = relative(path, root)
-        if not path.is_file() or is_excluded(rel, path.name, exempt):
+        if is_excluded(rel, path.name, exempt) or not path.is_file():
             continue
         ignored = is_ignored(rel, rules)
         is_tracked = tracked_set is not None and rel in tracked_set

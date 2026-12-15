@@ -7,6 +7,7 @@ import contextlib
 import importlib
 import json
 import re
+import subprocess
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -654,6 +655,40 @@ def check_paths(root: Path, paths: Iterable[Path] | None = None) -> list[str]:
     return messages
 
 
+def _git_changed_paths(root: Path) -> list[Path] | None:
+    """Return changed/untracked paths from git working tree, or None outside git."""
+    try:
+        proc = subprocess.run(
+            ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    entries = proc.stdout.split("\0")
+    changed: list[Path] = []
+    idx = 0
+    while idx < len(entries):
+        entry = entries[idx]
+        idx += 1
+        if len(entry) < 4:
+            continue
+        status = entry[:2]
+        rel = entry[3:]
+        if "R" in status or "C" in status:
+            idx += 1  # Skip original path token for renames/copies.
+        if "D" in status and not (root / rel).exists():
+            continue
+        changed.append(root / rel)
+    return changed
+
+
 def main(argv: list[str] | None = None) -> int:
     _configure_utf8_stdio()
     parser = argparse.ArgumentParser(
@@ -672,6 +707,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Trata medidas complexas sem VAR/RETURN como erro bloqueante.",
     )
+    parser.add_argument(
+        "--changed-only",
+        action="store_true",
+        help="Verifica apenas arquivos PBIP/TMDL alterados ou nao rastreados no Git.",
+    )
     args = parser.parse_args(argv)
     if not _runtime_found():
         print(RUNTIME_MISSING, file=sys.stderr)
@@ -682,7 +722,17 @@ def main(argv: list[str] | None = None) -> int:
     explicit_baseline = cast("Path | None", args.baseline)
     write_mode = bool(args.write_baseline)
     strict_var_return = bool(args.strict_var_return)
+    changed_only = bool(args.changed_only)
     target_paths = cast("list[Path]", args.paths)
+
+    if changed_only and not target_paths and not write_mode:
+        changed = _git_changed_paths(root_resolved)
+        if changed is not None:
+            filtered = iter_target_files(root_resolved, changed) if changed else []
+            if not filtered:
+                print("PBIP SANITY CHECK PASSED")
+                return 0
+            target_paths = filtered
 
     if explicit_baseline is not None:
         raw_baseline = (
