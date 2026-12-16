@@ -42,6 +42,7 @@ Expande os princípios resumidos em `AGENTS.md`. Estas regras equilibram velocid
 - Converta pedido vago em meta verificável: "adicionar validação" vira escrever testes para entrada inválida, vê-los falhar, implementar e vê-los passar.
 - Use os sensores como ciclo: `verify --fast` após cada passo relevante e `verify` completo no fim (sem kit local, os comandos de teste e lint do projeto).
 - Leia a saída do sensor por inteiro e corrija a causa que a dica aponta, não o sintoma.
+- Em chamadas `run_command` potencialmente longas (`npm ci`, suítes de testes, builds, `verify`, `gh pr`), defina `NotificationTimeoutSeconds` (ex.: `180`–`300`) para detectar *background tasks* travadas (especialmente no Windows/PowerShell) em vez de aguardar indefinidamente.
 
 ## 5. Ciclo Anti-Loop (2 Falhas)
 

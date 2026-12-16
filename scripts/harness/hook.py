@@ -530,6 +530,8 @@ def handle_stop(
     if event.termination_reason in TERMINAL_REASONS:
         _write_count(counter, 0)
         return Response(0, json.dumps({"decision": "stop"}))
+    if not event.fully_idle:
+        return Response(0, json.dumps({"decision": "stop"}))
     if not session_mutated:
         _write_count(counter, 0)
         return Response(0, json.dumps({"decision": "stop"}))
