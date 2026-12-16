@@ -26,6 +26,7 @@ PACKS = (
     "azure-cloud",
     "ai-engineering",
     "github",
+    "release-craft",
     "chatbot-agents",
 )
 PACKS_DIR = config.REPO_ROOT / "harness" / "packs"
@@ -55,6 +56,7 @@ EXPECTED_GATES = {
     "azure-cloud": (),
     "ai-engineering": (),
     "github": (),
+    "release-craft": ("changelog-sanity",),
     "chatbot-agents": (),
 }
 FAST_GATES = {
@@ -68,6 +70,7 @@ FAST_GATES = {
     "contract-hashes",
     "pbip-sanity",
     "terraform-sanity",
+    "changelog-sanity",
 }
 PT_PT_WORDS = re.compile(
     r"\b(?:ficheiros?|ecrãs?|utilizador(?:es|as?)?|telemóve(?:l|is)|registos?|equipas?"
@@ -324,6 +327,7 @@ def test_enabled_packs_merge_their_gates_after_core(tmp_path: Path) -> None:
         *EXPECTED_GATES["terraform"],
         *EXPECTED_GATES["ai-engineering"],
         *EXPECTED_GATES["github"],
+        *EXPECTED_GATES["release-craft"],
         "custom",
     ]
 

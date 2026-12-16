@@ -140,6 +140,9 @@ SKILLS = (
     "cross-repo-handoff",
     "postgres-ci-integration",
     "playwright-edge-synthetic",
+    "conventional-commits-pr",
+    "changelog-patch-notes",
+    "product-video-tutorial",
 )
 SUBAGENTS = (
     "researcher",

@@ -24,7 +24,7 @@ O `ai-harness` transforma qualquer repositório em um ambiente seguro e verific�
 | Superfície | Origem no repo | Onde atua | O que entrega |
 | :--- | :--- | :--- | :--- |
 | **Kit Local (standalone)** | `scripts/harness/` + `harness/` + `plugin/` | Cada repositório alvo, via `cli.py init` | Core Bundle e packs em `<alvo>/.agents/`, gate de CI em `.github/workflows/harness-verify.yml`, motor DAG (`dag_runner.py`), baseline `harness/core.toml`, `check_tamper.py` + `harness/baseline.json` e runner `verify.py`. É o modo principal. |
-| **Plugin Global (opcional)** | `plugin/` | `/data/OpenBot/Shared/ai-harness-openbot/` | Catálogo completo: regras universais, 41 skills, 10 subagentes e scripts auxiliares (`check_secrets.py`, `validate_spec.py`, `pr_via_rest_api.py`). **Não** injeta CI gate nem altera `mcp_config.json`. |
+| **Plugin Global (opcional)** | `plugin/` | `/data/OpenBot/Shared/ai-harness-openbot/` | Catálogo completo: regras universais, 44 skills, 10 subagentes e scripts auxiliares (`check_secrets.py`, `validate_spec.py`, `pr_via_rest_api.py`). **Não** injeta CI gate nem altera `mcp_config.json`. |
 
 O `plugin/` é a fonte única do conteúdo: `init` copia dele apenas o Core Bundle e o que os packs escolhidos declaram, mantendo cada projeto enxuto. Não há sincronização automática entre repositórios por CI ou GitHub App; atualizar o kit é sempre uma reexecução explícita de `cli.py init --force`.
 
@@ -44,13 +44,13 @@ As camadas de contexto da [ADR-0016](docs/adr/0016-repository-context-profiles.m
 
 | Caminho | Finalidade |
 | :--- | :--- |
-| `plugin/` | Catálogo distribuível: `plugin/plugin.json`, `plugin/rules/`, `plugin/skills/` (41), `plugin/agents/` (10) e `plugin/scripts/`. |
+| `plugin/` | Catálogo distribuível: `plugin/plugin.json`, `plugin/rules/`, `plugin/skills/` (44), `plugin/agents/` (10) e `plugin/scripts/`. |
 | `scripts/harness/` | Runtime `stdlib-only`: CLI, dispatcher de hooks (`hook.py`), guardas (`guards.py`), scanners, `catalog.py`, `verify.py`, `doctor.py`, `check_tamper.py` e `init.py`. |
 | `harness/core.toml` | Baseline obrigatório com `required_gates` e `required_guards`, mesclado antes do `harness.toml` de cada projeto ([ADR-0011](docs/adr/0011-split-core-and-project-config.md)). |
 | `harness/catalog.toml` | Manifesto declarativo de perfis (`1..3`), packs e skills (`core`, `profile`, `constellation`, `standalone`, `meta`), validado por `check_structure.py`. |
 | `harness/baseline.json` | Hashes SHA-256 (LF) dos arquivos protegidos do kit para detecção de adulteração ([ADR-0014](docs/adr/0014-tamper-detection-baseline.md)). |
 | `harness/templates/` | Sementes `project-owned` usadas pelo `init.py` (`AGENTS.md`, `harness.toml`, `harness-verify.yml`, `product.md`, `tech.md`, `structure.md`, `anti-patterns.md`, `links.txt`). |
-| `harness/packs/` | 14 packs opt-in por stack: `python`, `node`, `web-ui`, `web-bff`, `research-guard`, `data-engineering`, `data-contracts`, `api-contracts`, `bi-pbip`, `terraform`, `azure-cloud`, `ai-engineering`, `github` e `chatbot-agents`. |
+| `harness/packs/` | 15 packs opt-in por stack: `python`, `node`, `web-ui`, `web-bff`, `research-guard`, `data-engineering`, `data-contracts`, `api-contracts`, `bi-pbip`, `terraform`, `azure-cloud`, `ai-engineering`, `github`, `release-craft` e `chatbot-agents`. |
 | `harness.toml` | Configuração deste repositório: gates do grupo `harness` e escopo dos scanners locais. |
 | `workflows/spec_dag_runner.py` | Entrypoint `run_workflow` para execução DAG Nível 2 (`specs/<feature>/tasks.md`) com SQLite compartilhado. |
 | `docs/` | Decisões arquiteturais (`docs/adr/`), [guia de setup](docs/agent-setup.md), [princípios](docs/harness-principles.md) e [modelo de ameaças](docs/llm-threat-model.md). |
@@ -94,7 +94,7 @@ Depois do `init`, rode no repositório alvo `python scripts/harness/doctor.py` p
 
 ### 2. Sincronizar o Repositório Compartilhado (`/data/OpenBot/Shared/ai-harness-openbot`)
 
-No ambiente **OpenBot**, sincronize esta árvore exportada em `/data/OpenBot/Shared/ai-harness-openbot` como referência compartilhada única de regras, 41 skills (incluindo `verify-app`), 10 subagentes (`.agents/agents/`, `plugin/agents/` e `claude/agents/` para runtime Claude Code), kit local (`scripts/harness/`) e orquestrador DAG (`workflows/spec_dag_runner.py`).
+No ambiente **OpenBot**, sincronize esta árvore exportada em `/data/OpenBot/Shared/ai-harness-openbot` como referência compartilhada única de regras, 44 skills (incluindo `verify-app`), 10 subagentes (`.agents/agents/`, `plugin/agents/` e `claude/agents/` para runtime Claude Code), kit local (`scripts/harness/`) e orquestrador DAG (`workflows/spec_dag_runner.py`).
 
 ### 3. Desenvolver e verificar dentro deste repositório
 
@@ -150,6 +150,7 @@ uv sync
 | `azure-cloud` | — | `entra-fabric-oidc` + `azure-architect` | Sem gates; Azure, Entra ID e Microsoft Fabric com OIDC sem segredos estáticos. |
 | `ai-engineering` | — | `mcp-governance`, `secure-rag-design` + `claude-architect` | Sem gates; governança MCP e RAG seguro. |
 | `github` | — | `pipeline-ci-cd` + `github-architect` | Sem gates; CI/CD com OIDC e Actions fixadas por SHA. |
+| `release-craft` | `release-craft.md` | `conventional-commits-pr`, `changelog-patch-notes` | `changelog-sanity` (Keep a Changelog EN/PT-BR + SemVer em `CHANGELOG.md`). |
 | `chatbot-agents` | `chatbot-agents.md` | `chatbot-context-memory`, `chatbot-agent-loop`, `chatbot-protocols-hitl`, `chatbot-evals-llmops`, `mcp-governance`, `secure-rag-design` | Sem gates; *context engineering*, loop durável, MCP/AG-UI, CaMeL e `pass^k`. |
 
 ---

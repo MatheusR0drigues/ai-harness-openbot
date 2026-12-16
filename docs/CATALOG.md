@@ -17,7 +17,7 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 
 ---
 
-## Packs Coesos (`14`)
+## Packs Coesos (`15`)
 
 ### Categoria `stack` (`6`)
 
@@ -47,15 +47,16 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 | `ai-engineering` | — | `mcp-governance`, `secure-rag-design` | `claude-architect` | Sem gates; governança MCP e arquitetura RAG segura. |
 | `chatbot-agents` | `chatbot-agents.md` | `chatbot-context-memory`, `chatbot-agent-loop`, `chatbot-protocols-hitl`, `chatbot-evals-llmops`, `mcp-governance`, `secure-rag-design` | — | Sem gates; *context engineering*, loop durável, protocolos MCP/AG-UI, CaMeL e evals `pass^k`. |
 
-### Categoria `ci` (`1`)
+### Categoria `ci` (`2`)
 
 | Pack | Regras | Skills | Agentes | Gates / Hooks |
 | :--- | :--- | :--- | :--- | :--- |
 | `github` | — | `pipeline-ci-cd` | `github-architect` | Sem gates; workflows GitHub Actions com OIDC e Actions fixadas por SHA-40. |
+| `release-craft` | `release-craft.md` | `conventional-commits-pr`, `changelog-patch-notes` | — | Gate: `changelog-sanity` (Keep a Changelog EN/PT-BR + SemVer em `CHANGELOG.md`). |
 
 ---
 
-## Skills do Catálogo (`41` em `plugin/skills/`)
+## Skills do Catálogo (`44` em `plugin/skills/`)
 
 ### Regime `core` (`6` universais)
 
@@ -76,7 +77,7 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 | `pr-impact-analysis` | `profile` | `2` | `review`, `spec-driven` | Análise de raio de impacto, contratos quebrados e riscos operacionais. |
 | `create-specialist` | `profile` | `3` | `repo-map`, `mcp-governance` | Criação padronizada de subagentes especialistas somente leitura (`<dominio>-architect`). |
 
-### Regime `constellation` (`19`, vinculadas a packs)
+### Regime `constellation` (`21`, vinculadas a packs)
 
 | Skill | Regime | `min_profile` | `group` | `requires_skills` | Compõe com | Propósito |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -99,8 +100,10 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 | `json-schema-cross-repo` | `constellation` | `2` | `api-contracts` | — | `openapi-contract-first`, `cross-repo-handoff`, `write-tests` | Produtor estrito Draft 2020-12 (`FormatChecker` RFC 3339), consumidor tolerante sem Ajv no bundle CSP e `.sha256`. |
 | `openapi-contract-first` | `constellation` | `2` | `api-contracts` | — | `json-schema-cross-repo`, `modular-monolith-bff`, `cross-repo-handoff` | Exportação determinística offline OpenAPI 3.1, `openapi-typescript`, zero drift, `openapi-fetch` e `openapi-msw`. |
 | `cross-repo-handoff` | `constellation` | `2` | `api-contracts` | — | `spec-driven`, `pr-impact-analysis`, `git-worktree-flow`, `json-schema-cross-repo` | Mapa frio (<= 1024 tokens), Handoff Brief extrativo (<= 1500 tokens), ordem Producer-First e isolamento por repositório. |
+| `conventional-commits-pr` | `constellation` | `1` | `release-craft` | — | `git-worktree-flow`, `pr-impact-analysis`, `changelog-patch-notes` | Commits atômicos Conventional Commits 1.0.0 e PRs com impacto, evidência e rollback. |
+| `changelog-patch-notes` | `constellation` | `1` | `release-craft` | — | `conventional-commits-pr`, `pr-impact-analysis`, `product-video-tutorial` | `CHANGELOG.md` Keep a Changelog + SemVer e Patch Notes factuais (`<= 3` entregas + `held_back`). |
 
-### Regime `standalone` (`12`, avulsas via `--skills`)
+### Regime `standalone` (`13`, avulsas via `--skills`)
 
 | Skill | Regime | `min_profile` | Compõe com | Propósito |
 | :--- | :--- | :--- | :--- | :--- |
@@ -116,6 +119,15 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 | `secure-rag-design` | `standalone` | `2` | `mcp-governance`, `vault-graph-rag`, `chatbot-context-memory` | RAG seguro (`LLM01`, `LLM02`, `LLM08`): Authorization-First Retrieval e segregação de índices. |
 | `postgres-ci-integration` | `standalone` | `2` | `write-tests`, `pipeline-ci-cd`, `secure-rag-design`, `resilience-patterns` | PostgreSQL/pgvector em `tmpfs` (`fsync=off`), Alembic completo (`VARCHAR(32)`), Outbox lease fencing e Neon condicional. |
 | `playwright-edge-synthetic` | `standalone` | `2` | `verify-app`, `auth-bff-oauth`, `pipeline-ci-cd` | `bypassCSP: false`, `page.clock` para `AbortController`, `tsconfig.e2e.json`, `APIRequestContext` e `@smoke` sintético. |
+| `product-video-tutorial` | `standalone` | `2` | `changelog-patch-notes`, `dtcg-design-tokens`, `verify-app`, `playwright-edge-synthetic`, `streamlit-production`, `powerbi-pbip-tmdl` | Vídeos tutoriais e patch notes determinísticos em 2 camadas (`--mode draft` US$ 0,00 -> gate -> `--mode studio` Vertex AI ADC). |
+
+### Pré-requisitos Externos Declarados (`external_requirements`)
+
+Skills com dependências fora do runtime `stdlib-only` declaram `external_requirements` em `harness/catalog.toml` (exibido em `catalog.py list` e `--json`), mantendo `doctor.py` 100% offline:
+
+| Skill | Pré-requisitos declarados | Observação de custo / escopo |
+| :--- | :--- | :--- |
+| `product-video-tutorial` | `ffmpeg`, `playwright>=1.66`, `edge-tts>=7.4`, `gcp-vertex-ai-adc (--mode studio)` | Estágio 1 (`--mode draft`) roda localmente a US\$ 0,00; Vertex AI ADC (`GCP_PROJECT_ID`) só é acionado no `--mode studio` após aprovação humana. |
 
 ### Regime `meta` (`1`, usada no onboarding e não projetada em repositórios consumidores)
 

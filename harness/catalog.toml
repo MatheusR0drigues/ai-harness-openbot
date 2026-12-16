@@ -57,6 +57,9 @@ category = "domain"
 [packs.github]
 category = "ci"
 
+[packs.release-craft]
+category = "ci"
+
 # --- Core Skills (6 universais) ---
 
 [skills.spec-fast-track]
@@ -231,6 +234,20 @@ group = "github"
 composes_with = ["entra-fabric-oidc", "spark-delta-optimization", "data-contracts-odcs", "dataops-ci-cd"]
 tags = ["ci-cd", "github-actions", "oidc", "dataops"]
 
+[skills.conventional-commits-pr]
+regime = "constellation"
+min_profile = 1
+group = "release-craft"
+composes_with = ["git-worktree-flow", "pr-impact-analysis", "changelog-patch-notes"]
+tags = ["git", "commits", "conventional-commits", "pull-request"]
+
+[skills.changelog-patch-notes]
+regime = "constellation"
+min_profile = 1
+group = "release-craft"
+composes_with = ["conventional-commits-pr", "pr-impact-analysis", "product-video-tutorial"]
+tags = ["changelog", "semver", "patch-notes", "release"]
+
 [skills.json-schema-cross-repo]
 regime = "constellation"
 min_profile = 2
@@ -337,6 +354,26 @@ min_profile = 2
 composes_with = ["verify-app", "auth-bff-oauth", "pipeline-ci-cd"]
 tags = ["playwright", "e2e", "csp", "synthetic", "bff"]
 detect_hints = ["playwright.config.ts", "@playwright/test"]
+
+[skills.product-video-tutorial]
+regime = "standalone"
+min_profile = 2
+composes_with = [
+  "changelog-patch-notes",
+  "dtcg-design-tokens",
+  "verify-app",
+  "playwright-edge-synthetic",
+  "streamlit-production",
+  "powerbi-pbip-tmdl",
+]
+tags = ["video", "tutorial", "patch-notes", "playwright", "ffmpeg", "vertex-ai"]
+detect_hints = [".video-harness/"]
+external_requirements = [
+  "ffmpeg",
+  "playwright>=1.66",
+  "edge-tts>=7.4",
+  "gcp-vertex-ai-adc (--mode studio)",
+]
 
 # --- Meta Skills (1) ---
 

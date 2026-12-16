@@ -613,6 +613,7 @@ def test_new_packs_ai_engineering_and_github() -> None:
             "github",
             "chatbot-agents",
             "api-contracts",
+            "release-craft",
         }
     )
     expected_core_agents = frozenset(
@@ -834,11 +835,11 @@ def test_load_catalog_validates_canonical_manifest() -> None:
         "pr-impact-analysis",
         "create-specialist",
     )
-    assert len(config.SUPPORTED_PACKS) == 14
+    assert len(config.SUPPORTED_PACKS) == 15
     assert set(catalog.packs) == config.SUPPORTED_PACKS
 
     skill_dirs = {p.name for p in (config.REPO_ROOT / "plugin" / "skills").iterdir() if p.is_dir()}
-    assert len(skill_dirs) == 41
+    assert len(skill_dirs) == 44
     assert set(catalog.skills) == skill_dirs
 
     core_skills = {k for k, v in catalog.skills.items() if v.regime == "core"}
@@ -869,6 +870,14 @@ def test_load_catalog_validates_canonical_manifest() -> None:
         ('[skills.demo-skill]\nregime = "standalone"\nmin_profile = true\n', r"min_profile"),
         ('[skills.demo-skill]\nregime = "standalone"\nunknown_key = "x"\n', r"unknown_key"),
         ('[skills.Bad_Name]\nregime = "standalone"\n', r"Bad_Name"),
+        (
+            '[skills.demo-skill]\nregime = "standalone"\nexternal_requirements = [""]\n',
+            r"external_requirements must be a non-empty list of strings",
+        ),
+        (
+            '[skills.demo-skill]\nregime = "standalone"\nexternal_requirements = "ffmpeg"\n',
+            r"external_requirements must be a non-empty list of strings",
+        ),
     ],
 )
 def test_load_catalog_rejects_invalid_manifests(
@@ -881,6 +890,24 @@ def test_load_catalog_rejects_invalid_manifests(
 
     with pytest.raises(ConfigError, match=match):
         config.load_catalog(tmp_path)
+
+
+def test_load_catalog_parses_external_requirements(tmp_path: Path) -> None:
+    catalog_path = tmp_path / "harness" / "catalog.toml"
+    catalog_path.parent.mkdir(parents=True, exist_ok=True)
+    catalog_path.write_text(
+        "[skills.demo-skill]\n"
+        'regime = "standalone"\n'
+        'external_requirements = ["ffmpeg", "playwright>=1.66", "ffmpeg"]\n\n'
+        "[skills.plain-skill]\n"
+        'regime = "standalone"\n',
+        encoding="utf-8",
+    )
+
+    loaded = config.load_catalog(tmp_path)
+
+    assert loaded.skills["demo-skill"].external_requirements == ("ffmpeg", "playwright>=1.66")
+    assert loaded.skills["plain-skill"].external_requirements == ()
 
 
 def test_parse_accepts_optional_profile_and_skills() -> None:

@@ -1,7 +1,7 @@
 {
   "files": {
     "harness/core.toml": "9e7581ea14e12ebf8e69ae72b8895a4be1c590d9584ea5c14d56adb3d96cbf96",
-    "scripts/harness/catalog.py": "4a22df2f4dff6ed17746342d95cad85cdf56a7277637ae71e53cb5d02619f1c2",
+    "scripts/harness/catalog.py": "b65d8f208492c2a55b1d7fda573d0818d7079a7a711efc24cbca403f78a419a6",
     "scripts/harness/check_code_risks.py": "2b333f341ed4422c5ae7f14dcadcae35ff4e73368226c51d30bb72ebda3e54d8",
     "scripts/harness/check_controls.py": "6459e33ae35de85e46047e777eb4a24a2fa758887e3aafb9a263531f85cad564",
     "scripts/harness/check_secrets.py": "1cb9a6107e8655d9f87a6d84ca62f1772dffb76ae843089dbdd3a5a5af54189a",
@@ -9,7 +9,7 @@
     "scripts/harness/check_tamper.py": "def923ddb1729cb211d2b881d447b05b25fce59f11bdb07d2c82968280176791",
     "scripts/harness/check_untrusted.py": "c1dd0257272ad865c3b47037a64c44d47487361cd1dcbd32c79810a354410068",
     "scripts/harness/cli.py": "084aa920a0ee91d5a261a7c12a4008674819eebbf6bc4f985633c4cfe282c0a9",
-    "scripts/harness/config.py": "2ced1e383e1c5d55f2705cb78a27f35ce3ef1e2d26c45e45488741cd14487eb0",
+    "scripts/harness/config.py": "31320102713014fd27c232c39ff9e1bb3ee7abb2c59a9b7fc7fefc38e8ede013",
     "scripts/harness/dag_runner.py": "a2c0c750bf5a0ca81599db1b5671ede3134454ceede929779de6cf9528a544ae",
     "scripts/harness/dialect.py": "810a026836ee4677eb742e7bf63ac86f2d0abbc3489a88288f8681d73fd067b7",
     "scripts/harness/doctor.py": "71c19fb9d41055d4a49153a905921b5019e389fd0d9b411ab457b6fbf221d430",

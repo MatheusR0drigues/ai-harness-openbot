@@ -76,12 +76,13 @@ PACK_EVAL_ORDER = (
     "ai-engineering",
     "chatbot-agents",
     "github",
+    "release-craft",
 )
 
 PLATFORM_PACKS = frozenset(
     {"data-engineering", "bi-pbip", "chatbot-agents", "terraform", "web-bff"}
 )
-AUXILIARY_PACKS = frozenset({"github", "research-guard"})
+AUXILIARY_PACKS = frozenset({"github", "research-guard", "release-craft"})
 
 WEB_UI_DEPS = ("react", "next", "vue", "svelte", "astro", "tailwindcss", "vite")
 STRONG_BFF_DEPS = ("next-auth", "@auth/", "authlib", "cookie-parser", "jose")
@@ -484,6 +485,9 @@ def _detect_packs(signals: _TargetSignals) -> dict[str, str]:
     if workflow_files:
         detected["github"] = f"Detected GitHub workflow `{workflow_files[0]}`"
 
+    if "CHANGELOG.md" in signals.basenames:
+        detected["release-craft"] = "Detected CHANGELOG.md"
+
     return detected
 
 
@@ -612,6 +616,7 @@ def render_catalog(source: Path = SOURCE_ROOT, *, as_json: bool = False) -> str:
                     "composes_with": list(entry.composes_with),
                     "tags": list(entry.tags),
                     "detect_hints": list(entry.detect_hints),
+                    "external_requirements": list(entry.external_requirements),
                 }
                 for slug, entry in cat.skills.items()
             },
@@ -632,7 +637,12 @@ def render_catalog(source: Path = SOURCE_ROOT, *, as_json: bool = False) -> str:
     lines.append("Skills:")
     for slug, entry in cat.skills.items():
         group_part = f", group={entry.group}" if entry.group else ""
-        lines.append(f"  {slug:<30} [{entry.regime}, min_profile={entry.min_profile}{group_part}]")
+        req_part = (
+            f", req={', '.join(entry.external_requirements)}" if entry.external_requirements else ""
+        )
+        lines.append(
+            f"  {slug:<30} [{entry.regime}, min_profile={entry.min_profile}{group_part}{req_part}]"
+        )
 
     return "\n".join(lines) + "\n"
 

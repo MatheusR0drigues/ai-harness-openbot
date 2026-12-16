@@ -1,0 +1,19 @@
+# Pack release-craft: padronizacao de commits, PRs, CHANGELOG e Patch Notes factuais.
+#
+# Habilite com `[packs] enabled = ["release-craft"]` em harness.toml
+# (ou `cli.py init --packs release-craft`).
+
+[pack]
+name = "release-craft"
+description = "Padronizacao de commits (Conventional Commits), Pull Requests estruturados, CHANGELOG (Keep a Changelog + SemVer) e Patch Notes factuais."
+rules = ["rules/release-craft.md"]
+skills = ["conventional-commits-pr", "changelog-patch-notes"]
+
+[[gates]]
+name = "changelog-sanity"
+command = ["python", "harness/packs/release-craft/scripts/check_changelog.py"]
+hint = "Corrija `CHANGELOG.md` seguindo Keep a Changelog (`# Changelog`, `## [X.Y.Z] - YYYY-MM-DD` e subsecoes padrao em EN ou PT-BR)."
+group = "stack"
+fast = true
+timeout = 60
+requires_glob = "CHANGELOG.md"

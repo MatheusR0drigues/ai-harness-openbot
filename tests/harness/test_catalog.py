@@ -525,3 +525,67 @@ def test_recommend_api_contracts_and_new_standalone_skills(tmp_path: Path) -> No
     assert "data-contracts" not in rec.packs
     assert "postgres-ci-integration" in rec.skills
     assert "playwright-edge-synthetic" in rec.skills
+
+
+def test_render_catalog_includes_external_requirements_in_json_and_text(tmp_path: Path) -> None:
+    catalog_path = tmp_path / "harness" / "catalog.toml"
+    catalog_path.parent.mkdir(parents=True, exist_ok=True)
+    catalog_path.write_text(
+        "[skills.video-demo]\n"
+        'regime = "standalone"\n'
+        "min_profile = 1\n"
+        'external_requirements = ["ffmpeg", "playwright>=1.66", "ffmpeg"]\n\n'
+        "[skills.plain-demo]\n"
+        'regime = "constellation"\n'
+        "min_profile = 2\n"
+        'group = "python"\n',
+        encoding="utf-8",
+    )
+
+    rendered_json = catalog.render_catalog(tmp_path, as_json=True)
+    payload = cast(dict[str, Any], json.loads(rendered_json))
+    assert payload["skills"]["video-demo"]["external_requirements"] == [
+        "ffmpeg",
+        "playwright>=1.66",
+    ]
+    assert payload["skills"]["plain-demo"]["external_requirements"] == []
+
+    rendered_text = catalog.render_catalog(tmp_path, as_json=False)
+    lines = rendered_text.splitlines()
+    video_line = next(line for line in lines if "video-demo" in line)
+    plain_line = next(line for line in lines if "plain-demo" in line)
+    assert "[standalone, min_profile=1, req=ffmpeg, playwright>=1.66]" in video_line
+    assert "[constellation, min_profile=2, group=python]" in plain_line
+    assert "req=" not in plain_line
+
+
+def test_recommend_release_craft_from_changelog_keeps_profile_one(tmp_path: Path) -> None:
+    target = make_target(tmp_path, "changelog-only")
+    write_files(
+        target,
+        {
+            "CHANGELOG.md": "# Changelog\n\n## [1.0.0] - 2026-12-15\n\n### Added\n\n- Initial.\n",
+        },
+    )
+
+    rec = catalog.inspect_target(REPO_ROOT, target)
+
+    assert rec.profile == 1
+    assert "release-craft" in rec.packs
+    assert "CHANGELOG.md" in rec.reasons["release-craft"]
+
+
+def test_recommend_product_video_tutorial_from_video_harness_dir(tmp_path: Path) -> None:
+    target = make_target(tmp_path, "web-video")
+    write_files(
+        target,
+        {
+            "package.json": '{"dependencies": {"react": "19.0.0"}}\n',
+            ".video-harness/brand.profile.yaml": 'surface: "react-spa"\n',
+        },
+    )
+
+    rec = catalog.inspect_target(REPO_ROOT, target)
+
+    assert "product-video-tutorial" in rec.skills
+    assert ".video-harness/" in rec.reasons["product-video-tutorial"]

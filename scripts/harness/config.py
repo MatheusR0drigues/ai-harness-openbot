@@ -35,6 +35,7 @@ SUPPORTED_PACKS = frozenset(
         "github",
         "chatbot-agents",
         "api-contracts",
+        "release-craft",
     }
 )
 CORE_AGENT_NAMES = frozenset(
@@ -110,7 +111,16 @@ CATALOG_TOP_KEYS = frozenset({"profiles", "packs", "skills"})
 CATALOG_PROFILE_KEYS = frozenset({"name", "description", "skills"})
 CATALOG_PACK_KEYS = frozenset({"category"})
 CATALOG_SKILL_KEYS = frozenset(
-    {"regime", "min_profile", "group", "requires_skills", "composes_with", "tags", "detect_hints"}
+    {
+        "regime",
+        "min_profile",
+        "group",
+        "requires_skills",
+        "composes_with",
+        "tags",
+        "detect_hints",
+        "external_requirements",
+    }
 )
 
 
@@ -205,6 +215,7 @@ class SkillEntry:
     composes_with: tuple[str, ...] = ()
     tags: tuple[str, ...] = ()
     detect_hints: tuple[str, ...] = ()
+    external_requirements: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -890,6 +901,10 @@ def _parse_catalog_skills(raw_skills: dict[str, object], where: str) -> dict[str
         detect_hints = _unique_str_list(
             skill_table.get("detect_hints", []), f"{skill_where}.detect_hints"
         )
+        external_requirements = _unique_str_list(
+            skill_table.get("external_requirements", []),
+            f"{skill_where}.external_requirements",
+        )
         skills[slug] = SkillEntry(
             name=slug,
             regime=regime,
@@ -903,6 +918,7 @@ def _parse_catalog_skills(raw_skills: dict[str, object], where: str) -> dict[str
             ),
             tags=tags,
             detect_hints=detect_hints,
+            external_requirements=external_requirements,
         )
     return skills
 
