@@ -11,9 +11,18 @@ skills = ["conventional-commits-pr", "changelog-patch-notes"]
 
 [[gates]]
 name = "changelog-sanity"
-command = ["python", "harness/packs/release-craft/scripts/check_changelog.py"]
-hint = "Corrija `CHANGELOG.md` seguindo Keep a Changelog (`# Changelog`, `## [X.Y.Z] - YYYY-MM-DD` e subsecoes padrao em EN ou PT-BR)."
+command = ["python", "harness/packs/release-craft/scripts/check_changelog.py", "--check-version-sync"]
+hint = "Corrija `CHANGELOG.md` (Keep a Changelog + SemVer) e sincronize a versao do topo com os manifestos do projeto."
 group = "stack"
 fast = true
+timeout = 60
+requires_glob = "CHANGELOG.md"
+
+[[gates]]
+name = "version-bump"
+command = ["python", "harness/packs/release-craft/scripts/check_changelog.py", "--check-version-sync", "--require-bump"]
+hint = "Atualize a versao (MINOR em feat/nova capacidade; PATCH em fix de produto/patch notes), `CHANGELOG.md` e os manifestos."
+group = "stack"
+fast = false
 timeout = 60
 requires_glob = "CHANGELOG.md"

@@ -21,6 +21,7 @@ Transforma alterações reais de código (`git diff` e `git log`) em histórico 
   - `MINOR` (`0.Y.0`): nova funcionalidade retrocompatível.
   - `PATCH` (`0.0.Z`): correção de defeito ou endurecimento retrocompatível.
 - Nunca deixe uma seção `## [X.Y.Z]` vazia e nunca duplique números de versão.
+- Mantenha a versão do topo do `CHANGELOG.md` sincronizada com todos os manifestos do projeto e incremente a versão antes do merge sempre que houver `feat`, novo pack/skill/agente (`MINOR`), `fix` de produto ou atualização de Patch Notes (`PATCH`), conforme exigido pelos gates `changelog-sanity` e `version-bump`.
 
 ## 2. Patch Notes Factuais ("Carimbo de Produto, não Espetáculo")
 

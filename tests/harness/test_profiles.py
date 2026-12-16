@@ -56,7 +56,7 @@ EXPECTED_GATES = {
     "azure-cloud": (),
     "ai-engineering": (),
     "github": (),
-    "release-craft": ("changelog-sanity",),
+    "release-craft": ("changelog-sanity", "version-bump"),
     "chatbot-agents": (),
 }
 FAST_GATES = {
@@ -172,7 +172,16 @@ def test_pack_rules_folder_matches_declared_rules(name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["python", "node", "data-engineering", "api-contracts", "bi-pbip", "terraform"]
+    "name",
+    [
+        "python",
+        "node",
+        "data-engineering",
+        "api-contracts",
+        "bi-pbip",
+        "terraform",
+        "release-craft",
+    ],
 )
 def test_python_gate_scripts_exist(name: str) -> None:
     for gate in load(name).gates:

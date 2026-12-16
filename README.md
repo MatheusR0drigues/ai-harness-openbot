@@ -1,6 +1,6 @@
 # ai-harness
 
-Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.6.2** (licença [MIT](LICENSE)).
+Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.7.0** (licença [MIT](LICENSE)).
 
 O `ai-harness` transforma qualquer repositório em um ambiente seguro e verificável para agentes: regras universais em PT-BR, skills de workflow, subagentes nativos, hooks de ciclo de vida, guardas de segurança em tempo real e gates determinísticos. A partir da v0.4.0, tudo isso é projetado **dentro do próprio repositório** por um único comando (`cli.py init`), sem depender de instalação global ([ADR-0038](docs/adr/0038-standalone-kit-and-opensource-packaging.md)).
 
@@ -9,13 +9,12 @@ O `ai-harness` transforma qualquer repositório em um ambiente seguro e verific�
 
 ---
 
-## O que mudou na v0.6.0
+## O que mudou na v0.7.0
 
-- **Núcleo purificado e Core Bundle enxuto ([ADR-0042](docs/adr/0042-modular-core-and-catalog-manifest.md)):** as 4 regras core foram purificadas para invariantes agnósticos de domínio, `chatbot-agents.md` passou para `trigger: model_decision` e `CORE_SKILLS` foi reduzido de `10` para `6` skills universais (`spec-fast-track`, `spec-driven`, `review`, `fix-bug`, `write-tests`, `git-worktree-flow`).
-- **Catálogo declarativo e recomendação determinística:** `harness/catalog.toml` governa `3` perfis (`1..3`), `14` packs e `41` skills, consultáveis via `scripts/harness/catalog.py` (`--catalog` e `--recommend --json` em `cli.py init`).
-- **CLI granular e upgrade seguro ([ADR-0043](docs/adr/0043-granular-cli-pack-split-and-agent-first-install.md)):** `init.py` suporta `--profile 1|2|3`, `--skills`, `--exclude-skills` e `--sync-config`, com fechamento transitivo de `requires_skills`, preservação de `harness.toml` em upgrades e verificação em `doctor.py` (`KIT_VERSION = "0.6.0"`).
-- **14 packs coesos e 41 skills:** inclui o pack `api-contracts` (`contract-hashes`), manifesto `[ecosystem]` ([ADR-0045](docs/adr/0045-api-contracts-pack-and-multi-repo-ecosystem.md)) e skills para JSON Schema, OpenAPI, handoff multi-repositório, PostgreSQL/pgvector CI e Playwright de borda.
-- **Onboarding Agent-First e wrapper multi-dialeto:** guia [INSTALL_WITH_AGENT.md](INSTALL_WITH_AGENT.md), catálogo legível [docs/CATALOG.md](docs/CATALOG.md) e wrapper multi-dialeto (`antigravity|claude|openbot`) na fonte canônica.
+- **Pack `release-craft` e Trava de Versionamento ([ADR-0048](docs/adr/0048-release-craft-pack-and-product-video-skill.md), [ADR-0049](docs/adr/0049-release-version-bump-gate.md)):** adiciona o pack opt-in `release-craft` (`conventional-commits-pr`, `changelog-patch-notes`) com detecção por `CHANGELOG.md` mantendo Perfil `1` e os gates `changelog-sanity` (`--check-version-sync`) e `version-bump` (`--require-bump`), impedindo entregas `feat`/`fix`/novos packs-skills sem atualização sincronizada de SemVer e manifestos (`KIT_VERSION = "0.7.0"`).
+- **Skill universal `product-video-tutorial` em 2 camadas:** separa motor determinístico (`--mode draft` gratuito com `edge-tts WordBoundary` -> gate humano -> `--mode studio` Vertex AI ADC, Fitts, `Arrival-Anchored at_word`, FFmpeg `2:3` + doca `libass`, `-14,0 LUFS`) de adapters multi-superfície (`React/SPA`, `Streamlit`, `Power BI`) e perfil `.video-harness/` (W3C DTCG `2025.10`), composta com `changelog-patch-notes`.
+- **Campo `external_requirements` no catálogo:** permite declarar dependências externas opcionais por skill em `harness/catalog.toml` (`--catalog` JSON/texto) mantendo `doctor.py` 100% offline.
+- **15 packs coesos e 44 skills:** catálogo declarativo ampliado (`harness/catalog.toml`), com exportação validada para Claude Code e OpenBot.
 
 ---
 
