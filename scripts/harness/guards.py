@@ -2646,7 +2646,7 @@ _CLAUDE_NATIVE_TYPES = frozenset({"general-purpose", "explore", "plan", "claude"
 _ANTIGRAVITY_NATIVE_TYPES = frozenset({"self", "research"})
 _HEAVY_MODEL_TOKENS = frozenset({"fable", "opus", "pro"})
 _HEAVY_SWARM_TOKENS = frozenset(
-    {"opus", "pro", "fable", "carbon", "orchestrator", "argon", "xhigh"}
+    {"opus", "pro", "fable", "carbon", "orchestrator", "argon", "xhigh", "extra"}
 )
 _LIGHT_CLAUDE_TOKENS = frozenset({"haiku", "sonnet"})
 _LIGHT_ANTIGRAVITY_MODELS = frozenset({"flash", "flash_lite", "flash-lite"})
@@ -2682,6 +2682,8 @@ def _is_light_swarm_model(raw_model: str, tokens: set[str]) -> bool:
         return False
     if tokens & _HEAVY_SWARM_TOKENS:
         return False
+    if "helium" in tokens:
+        return True
     if cleaned in _LIGHT_ANTIGRAVITY_MODELS or "flash" in tokens:
         return True
     if "hydrogen" in tokens:
@@ -2715,7 +2717,8 @@ def subagent_routing(event: Event, config_path: Path | None = None) -> str | Non
             act = event.action or "unspecified"
             return (
                 f"swarm action `{act}` requires an explicit light model "
-                "(e.g. gemini-4-hydrogen-medium, gemini-4-hydrogen-low, "
+                "(e.g. gemini-helium-medium, gemini-helium-low, "
+                "gemini-4-hydrogen-medium, gemini-4-hydrogen-low, "
                 "claude-sonnet-5-5-medium, or flash)."
             )
         return None

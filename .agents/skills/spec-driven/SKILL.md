@@ -12,7 +12,7 @@ Quatro fases em ordem: `Specify -> Design -> Tasks -> Implement`. Nunca inicie u
 - **Tier 1 (Fast-Track):** tarefa focalizada até 3–5 arquivos sem novo contrato externo, dependência ou risco de segurança -> use `../spec-fast-track/SKILL.md` inline no chat, sem criar arquivos em `specs/`.
 - **Tier 2 (este fluxo):** feature nova, quebra/criação de contrato ou schema, arquitetura, `>5` arquivos, dependência nova ou superfície sensível (auth, rede, PII, segredos, harness).
 
-## Papéis e Roteamento de Modelo (Hydrogen)
+## Papéis e Roteamento de Modelos
 
 | Papel | Quem | Modelo | Faz |
 | :--- | :--- | :--- | :--- |
@@ -23,6 +23,7 @@ Quatro fases em ordem: `Specify -> Design -> Tasks -> Implement`. Nunca inicie u
 
 Você atua como coordenador: delega aos subagentes passando sempre o **caminho absoluto da worktree/workspace** (para uso obrigatório em `read_file`/`edit_file`/`write_file`), grava os documentos, executa os gates e pede aprovação ao usuário. Os subagentes devolvem seus relatórios via `send_message` (usando apenas o `conversationId` UUID exato do coordenador, nunca `"parent"` nem UUID inventado; ou devolvendo o relatório completo na saída final do turno quando o runtime já entrega automaticamente ao pai). Sem suporte a subagentes, execute os papéis em sequência lendo o arquivo de cada um como instrução de papel e releia o diff do zero na avaliação (regra `behavior.md`, seção 8).
 
+- **Independência na revisão:** Sessões no mesmo contexto **não substituem** a revisão independente em contexto novo via `code-reviewer` (mais `security-auditor` em superfícies sensíveis) no Tier 2.
 - **Teto de concorrência:** limite a concorrência a no máximo `3` subagentes somente leitura simultâneos (`researcher` ou `Explore`) para perguntas disjuntas. Na fase `Implement`, use estritamente `1` subagente `implementer` por vez (1 tarefa por vez em ordem sequencial). Proibido paralelismo em lote mecânico.
 
 ## Validador de Specs

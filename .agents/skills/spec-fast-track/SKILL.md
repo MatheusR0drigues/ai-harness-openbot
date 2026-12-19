@@ -30,7 +30,7 @@ Se qualquer item falhar, promova imediatamente para `../spec-driven/SKILL.md` (T
    - Para 1–2 arquivos conhecidos, leia apenas os trechos relevantes diretamente (`StartLine`/`EndLine`) usando caminho absoluto.
    - Para localizar símbolos em múltiplos módulos sem poluir o contexto principal, delegue ao subagente `researcher` com `Model="flash"` ou `"flash_lite"`, informando o **caminho absoluto da worktree/workspace** e pedindo apenas lista de `arquivo:linha` e assinaturas.
 
-3. **Implementação delegada com Hydrogen Routing:**
+3. **Implementação delegada com Roteamento de Modelos:**
    - Para tarefa simples e bem delimitada, invoque o subagente `implementer` com `Model="flash"`, passando o **caminho absoluto da worktree/workspace** (obrigatório em `read_file`/`edit_file`/`write_file`), o mini-plano e os trechos necessários (*Observation Masking*). Oriente que `send_message` aceita apenas o `conversationId` UUID exato do coordenador (nunca `"parent"` nem UUID inventado), ou retorno completo na saída final do turno quando o runtime entrega automaticamente ao pai.
    - Se o `verify --fast` ou teste unitário falhar na 1ª tentativa, escale a próxima tentativa para `Model="inherit"` (modelo principal/pro).
    - Se falhar 2 vezes consecutivas pela mesma causa, pare pelo ciclo Anti-Loop e reavalie a abordagem com o usuário.

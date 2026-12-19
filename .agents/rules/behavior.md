@@ -1,6 +1,6 @@
 ---
 trigger: model_decision
-description: "Regras detalhadas de comportamento do agente: fluxo em 3 Tiers, roteamento Hydrogen (flash/inherit), higienização de contexto (Prefix Caching e anti-lost-in-the-middle), simplicidade, mudança cirúrgica, ciclo anti-loop de 2 falhas e critério de pronto."
+description: "Regras detalhadas de comportamento do agente: fluxo em 3 Tiers, roteamento de modelos (flash/inherit), higienização de contexto (Prefix Caching e anti-lost-in-the-middle), simplicidade, mudança cirúrgica, ciclo anti-loop de 2 falhas e critério de pronto."
 ---
 
 # Comportamento do Agente
@@ -12,7 +12,7 @@ Expande os princípios resumidos em `AGENTS.md`. Estas regras equilibram velocid
 - **Tier 0 (Micro — 1–2 arquivos triviais):** execute diretamente, rode `python scripts/harness/verify.py --fast` e inspecione o diff.
 - **Tier 1 (Fast-Track — ~80% do dia a dia):** mudança focalizada até 3–5 arquivos sem novo contrato externo, dependência ou risco de segurança. Use a skill `spec-fast-track` inline no chat (zero arquivos em `specs/`), rode `python scripts/harness/verify.py --fast` e releia `git diff --stat`; dispensa `code-reviewer`.
 - **Tier 2 (`spec-driven` completo):** feature nova, contrato/schema, arquitetura, `>5` arquivos ou superfície sensível -> fluxo em `specs/<feature>/`, `verify` completo e revisão independente (`code-reviewer` + `security-auditor` quando aplicável). Aprovado plano no modo de planejamento nativo (`/plan` ou Plan Mode), a primeira ação obrigatória antes de editar arquivos é carregar a skill `spec-driven`, validar a pasta `specs/<feature>/` com `validate_spec.py` (`SPEC VALID`) e executar a fase `Implement` exclusivamente via `implementer` em ordem sequencial (1 tarefa por vez).
-- **Roteamento Hydrogen (`flash` / `flash_lite` vs. `inherit`):** delegue leituras (`researcher`) e tarefas de escopo fechado (`implementer`) usando modelo leve (`flash` ou `flash_lite`). Se `verify --fast` falhar **1 vez**, escale a 2ª tentativa para `inherit` (`pro`) com a saída exata do sensor; na **2ª falha consecutiva**, interrompa pelo Ciclo Anti-Loop.
+- **Roteamento de Modelos (`flash` vs. `inherit`):** delegue leituras (`researcher`) e tarefas de escopo fechado (`implementer`) usando modelo leve (`flash` ou `flash_lite`). Se `verify --fast` falhar **1 vez**, escale a 2ª tentativa para `inherit` (`pro`) com a saída exata do sensor; na **2ª falha consecutiva**, interrompa pelo Ciclo Anti-Loop. Sessões no mesmo contexto **não substituem** a revisão independente em contexto novo via `code-reviewer` (mais `security-auditor` em superfícies sensíveis) no Tier 2.
 - **Teto de concorrência e proibição de lote mecânico:** limite a concorrência a no máximo `3` subagentes somente leitura simultâneos (`researcher` ou `Explore`) para perguntas disjuntas e `1` subagente `implementer` por vez na fase `Implement` (1 tarefa por vez). É expressamente proibido disparar subagentes em paralelo para executar a mesma transformação mecânica repetitiva em lote de múltiplos arquivos ou especificações (lote mecânico paralelo); use fatias pequenas sequenciais ou um script determinístico.
 
 ## 1. Pensar Antes de Codificar e Higienização de Contexto

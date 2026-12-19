@@ -30,7 +30,7 @@ Para evitar degradação por contexto longo (*context rot*), *lost-in-the-middle
 - **Paginação de Memória Virtual (`progress.md`):** bloco de estado ativo enxuto no topo (`Core State`), decisões recentes em seguida (`Recall`) e histórico antigo arquivado em ADRs ou no `design.md`.
 - ***Observation Masking*:** subagentes e ferramentas reportam apenas achados estruturados com `arquivo:linha` e trechos mínimos relevantes, nunca despejando arquivos inteiros no coordenador.
 
-## Fluxo Operacional em 3 Tiers e Roteamento Híbrido (Hydrogen)
+## Fluxo Operacional em 3 Tiers e Roteamento de Modelos
 
 O rigor do harness é proporcional ao risco e ao raio de explosão da tarefa, evitando revisões massivas em mudanças simples:
 
@@ -40,7 +40,7 @@ O rigor do harness é proporcional ao risco e ao raio de explosão da tarefa, ev
 | **Tier 1 — Fast-Track** | ~80% do dia a dia: tarefa focalizada até 3–5 arquivos sem novo contrato externo, dependência ou risco de segurança | Plano curto inline no chat via `spec-fast-track`, zero arquivos em `specs/` | `researcher` em `flash`/`flash_lite`; `implementer` em `flash` (escala para `inherit`/`pro` na 1ª falha de gate) | `verify.py --fast` + releitura de `git diff --stat` (dispensa `code-reviewer`) |
 | **Tier 2 — Spec-Driven Completo** | Feature nova, contrato/schema, arquitetura, >5 arquivos, dependência ou superfície sensível | `specs/<feature>/` (`requirements.md`, `design.md`, `tasks.md`, `progress.md`) + ADR se arquitetural | `planner` (`inherit`/`pro`), `researcher` (`flash`), `implementer` (`flash` por tarefa fechada; escala para `inherit`/`pro` se falhar) | `verify.py` completo + `code-reviewer` (`inherit`/`pro`) + `security-auditor` quando aplicável |
 
-Na regra de escalonamento, se o `implementer` em modelo leve falhar 1 vez no `verify.py --fast`, a tentativa seguinte escala para `inherit` (`pro`); persistindo o mesmo erro na 2ª falha, o Ciclo Anti-Loop interrompe para análise de causa raiz ou consulta ao humano.
+Na regra de escalonamento, se o `implementer` em modelo leve falhar 1 vez no `verify.py --fast`, a tentativa seguinte escala para `inherit` (`pro`); persistindo o mesmo erro na 2ª falha, o Ciclo Anti-Loop interrompe para análise de causa raiz ou consulta ao humano. Sessões no mesmo contexto não substituem a revisão independente (`code-reviewer` + `security-auditor`) em contexto novo no Tier 2.
 
 ## Segurança Mecânica e Packs Opt-In
 

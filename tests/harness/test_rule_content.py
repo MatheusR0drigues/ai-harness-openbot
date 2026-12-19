@@ -1389,3 +1389,73 @@ def test_web_bff_rule_and_auth_skill_cover_firebase_session_boundary() -> None:
     for target in targets:
         text = target.read_text(encoding="utf-8")
         assert missing_terms(text, required) == [], f"{target.name} missing terms"
+
+
+FIXED_TIER_SUBAGENT_MODELS = (
+    ("researcher", "flash"),
+    ("planner", "inherit"),
+    ("code-reviewer", "inherit"),
+    ("security-auditor", "inherit"),
+)
+
+
+@pytest.mark.parametrize(("agent_name", "expected_model"), FIXED_TIER_SUBAGENT_MODELS)
+def test_fixed_tier_subagents_declare_native_model_frontmatter(
+    agent_name: str, expected_model: str
+) -> None:
+    """Requisito 4.1: fixed-tier subagents declare `model:` in YAML frontmatter."""
+    text = (PLUGIN / "agents" / f"{agent_name}.md").read_text(encoding="utf-8")
+    meta = front_matter(text)
+    assert f"model: {expected_model}" in meta.splitlines()
+
+
+def test_implementer_has_no_fixed_model_frontmatter() -> None:
+    """OpenBot export fixes `implementer` to flash."""
+    text = (PLUGIN / "agents" / "implementer.md").read_text(encoding="utf-8")
+    meta = front_matter(text)
+    assert "model: flash" in meta.splitlines()
+
+
+HYBRID_ROUTING_FILES = (
+    "plugin/rules/AGENTS.md",
+    "plugin/rules/behavior.md",
+    "plugin/skills/spec-driven/SKILL.md",
+    "plugin/skills/spec-fast-track/SKILL.md",
+    "docs/harness-principles.md",
+)
+ANTIGRAVITY_ROUTING_LABELS = (
+    "Roteamento Hydrogen",
+    "Hydrogen Routing",
+    "Roteamento Híbrido",
+    "Gemini Helium",
+    "Orchestrator",
+)
+
+
+@pytest.mark.parametrize("rel_path", HYBRID_ROUTING_FILES)
+def test_hybrid_routing_evolution_in_rules_skills_and_principles(rel_path: str) -> None:
+    """OpenBot export strips Antigravity-only routing labels from docs."""
+    lowered = (ROOT / rel_path).read_text(encoding="utf-8").lower()
+    for label in ANTIGRAVITY_ROUTING_LABELS:
+        assert label.lower() not in lowered, f"{rel_path} still contains `{label}`"
+
+
+@pytest.mark.parametrize(
+    "rel_path",
+    (
+        "plugin/rules/AGENTS.md",
+        "plugin/rules/behavior.md",
+        "plugin/skills/spec-driven/SKILL.md",
+    ),
+)
+def test_orchestrator_does_not_replace_independent_tier2_review(rel_path: str) -> None:
+    """OpenBot export keeps independent Tier 2 review requirement."""
+    text = (ROOT / rel_path).read_text(encoding="utf-8")
+    required = (
+        "não substituem",
+        "code-reviewer",
+        "security-auditor",
+        "contexto novo",
+        "Tier 2",
+    )
+    assert missing_terms(text, required) == [], f"{rel_path} missing Tier 2 review guard"
