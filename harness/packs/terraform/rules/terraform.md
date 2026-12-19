@@ -34,3 +34,10 @@ Regras locais aplicáveis a arquivos `.tf`, `.tfvars`, `.tfvars.json` e `.hcl`. 
 ## 5. Operação do Agente (`terraform_guard.py`)
 
 - O hook `PreToolUse` (`harness/packs/terraform/scripts/terraform_guard.py`) permite apenas comandos somente leitura (`fmt`, `validate`, `plan`, `plan -out=<plano>`, `show <plano>`, `show -json <plano> | <filtro>`, `rm <plano>`, `version`, `providers`, `init -backend=false`) e bloqueia comandos mutantes ou extratores (`apply`, `destroy`, `import`, `state`, `taint`, `untaint`, `force-unlock`, `output -json`, `output -raw`, `show -json` sem pipe ou redirecionado para arquivo) além do acesso direto a arquivos de state, variáveis ou planos.
+
+## 6. Checklist Operacional, Paridade e Formatação Opt-in
+
+- **Imagens imutáveis com CD externo:** em serviços atualizados por pipeline externo (ex.: tag/digest de container), declare `lifecycle { ignore_changes = [...] }` para evitar reversão no próximo `apply`.
+- **Paridade `modules/` ↔ `environments/` e cota:** valide consistência de variáveis, saídas e versões entre `modules/*` e `environments/*`; quando o provedor exigir projeto de cota distinto, declare `user_project_override` e `billing_project`.
+- **Proibido publicar `tfplan.json` e *drift detection*:** nunca publique `tfplan.json` (ou JSON de plano) como artifact ou log de CI; agende *drift detection* com `terraform plan -detailed-exitcode`.
+- **Gate opt-in `tf-format`:** o pack `terraform` permanece offline/`stdlib-only`; projetos com a CLI instalada podem habilitar `[[gates]] name = "tf-format"` com `terraform fmt -check -recursive` no `harness.toml`.

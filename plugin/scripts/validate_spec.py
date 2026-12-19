@@ -98,6 +98,28 @@ DEPENDS_REF = re.compile(
     r"^\s*(?:-\s+)?_?(?:Depende[ _]de|Depends[ _]on)\s*:\s*(?P<ids>.*?)_?\s*$", re.IGNORECASE
 )
 ID = re.compile(r"\d+(?:\.\d+)*")
+LEGACY_EXEMPT_SPECS: frozenset[str] = frozenset(
+    {
+        "api-contracts-and-multi-repo-harness",
+        "git-guard-history-and-msys-paths",
+        "optional-worktree",
+        "public-release-sanitization",
+    }
+)
+VERDICT_PASS_RE = re.compile(r"\bVEREDITO:\s*PASS\b")
+VERDICT_FAIL_RE = re.compile(r"\bVEREDITO:\s*FAIL\b", re.IGNORECASE)
+HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+UNCHECKED_ITEM_RE = re.compile(r"^\s*(?:[-*+]\s+)?\[[ ~-]\]")
+NEXT_STEP_RE = re.compile(
+    r"^\s*(?:[-*+]\s+)?\*{0,2}(?:pr[oó]ximos?\s+passos?|next\s+steps?)\b",
+    re.IGNORECASE,
+)
+PENDING_VERDICT_RE = re.compile(
+    r"\b(?:n[ãa]o|sem|aguardando|pendente|falta\w*|precisa\w*|obter|"
+    r"missing|pending|awaiting|waiting|without|needs?|require[sd]?|not\s+yet)"
+    r"\b[^.!?;]*\bVEREDITO:\s*PASS\b",
+    re.IGNORECASE,
+)
 
 # Words that make a criterion unmeasurable. Matched case-insensitively as whole words (accents
 # included) outside inline code; replace them with an observable limit.
@@ -492,6 +514,49 @@ def is_not_started(spec: Path) -> bool:
     return not any(spec.iterdir())
 
 
+def has_valid_review_verdict(text: str) -> bool:
+    """Return True if `progress.md` has an affirmative `VEREDITO: PASS` outside comments/fences."""
+    non_fenced = "\n".join(line for _, line, fenced in iter_lines(text) if not fenced)
+    cleaned = HTML_COMMENT_RE.sub(" ", non_fenced)
+    for line in cleaned.splitlines():
+        if not VERDICT_PASS_RE.search(line):
+            continue
+        if UNCHECKED_ITEM_RE.match(line):
+            continue
+        if NEXT_STEP_RE.match(line):
+            continue
+        if VERDICT_FAIL_RE.search(line):
+            continue
+        if PENDING_VERDICT_RE.search(line):
+            continue
+        return True
+    return False
+
+
+def validate_review_marker(
+    spec_dir: Path, tasks: Sequence[Task], label: str | None = None
+) -> list[str]:
+    """Require `VEREDITO: PASS` in `progress.md` once all mandatory tasks are complete."""
+    if not tasks or spec_dir.name in LEGACY_EXEMPT_SPECS:
+        return []
+    required = [task for task in tasks if not task.optional]
+    if not required or any(not task.done for task in required):
+        return []
+    where = f"{label}/progress.md" if label else "progress.md"
+    progress_path = spec_dir / "progress.md"
+    if not progress_path.is_file():
+        return [
+            f"{where}: missing file; completed spec requires VEREDITO: PASS from independent review"
+        ]
+    try:
+        text = read_document(progress_path)
+    except UnicodeDecodeError:
+        return [f"{where}: not valid UTF-8 text; save it as UTF-8"]
+    if has_valid_review_verdict(text):
+        return []
+    return [f"{where}: missing 'VEREDITO: PASS' marker for completed spec"]
+
+
 def validate_spec_dir(path: Path, label: str | None = None) -> list[str]:
     """Validate one spec folder; problems are prefixed with `label` (default: the path)."""
     prefix = path.as_posix() if label is None else label
@@ -522,7 +587,10 @@ def validate_spec_dir(path: Path, label: str | None = None) -> list[str]:
     if "design.md" in texts:
         problems += validate_design_text(texts["design.md"], f"{prefix}/design.md")
     if "tasks.md" in texts:
-        problems += validate_tasks_text(texts["tasks.md"], known, f"{prefix}/tasks.md")
+        tasks_problems = validate_tasks_text(texts["tasks.md"], known, f"{prefix}/tasks.md")
+        problems += tasks_problems
+        if not tasks_problems:
+            problems += validate_review_marker(path, parse_tasks(texts["tasks.md"]), prefix)
     return problems
 
 

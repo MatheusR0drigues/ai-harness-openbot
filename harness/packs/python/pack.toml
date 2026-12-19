@@ -70,3 +70,12 @@ group = "stack"
 fast = true
 timeout = 120
 requires_glob = "**/*.py"
+
+[[gates]]
+name = "py-alembic"
+command = ["python", "harness/packs/python/scripts/check_alembic_migrations.py"]
+hint = "Fix Alembic revision length (<= 32 chars for VARCHAR(32)), duplicates, missing down_revision, or multiple heads."
+group = "stack"
+fast = true
+timeout = 120
+requires_glob = "**/migrations/versions/*.py"

@@ -1,6 +1,6 @@
 # ai-harness
 
-Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.9.0** (licença [MIT](LICENSE)).
+Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.10.0** (licença [MIT](LICENSE)).
 
 O `ai-harness` transforma qualquer repositório em um ambiente seguro e verificável para agentes: regras universais em PT-BR, skills de workflow, subagentes nativos, hooks de ciclo de vida, guardas de segurança em tempo real e gates determinísticos. A partir da v0.4.0, tudo isso é projetado **dentro do próprio repositório** por um único comando (`cli.py init`), sem depender de instalação global ([ADR-0038](docs/adr/0038-standalone-kit-and-opensource-packaging.md)).
 
@@ -8,6 +8,12 @@ O `ai-harness` transforma qualquer repositório em um ambiente seguro e verific�
 > Em runtime, todos os scripts do harness (`scripts/harness/`, `plugin/scripts/` e `harness/packs/`) dependem apenas da biblioteca padrão do Python (`>= 3.11`, `[project] dependencies = []`). Ferramentas como `pytest`, `ruff` e `pyright` são usadas apenas no desenvolvimento do próprio `ai-harness` via `uv`.
 
 ---
+
+## O que mudou na v0.10.0
+
+- **Gates offline `stdlib-only` e validação real de `VEREDITO: PASS` ([ADR-0052](docs/adr/0052-post-audit-hardening-controls.md)):** adiciona `py-alembic` (`check_alembic_migrations.py`) e `github-workflows-lint` (`check_github_workflows.py`), além da verificação do marcador real `VEREDITO: PASS` em `validate_spec.py` (espelhada em `plugin/scripts/validate_spec.py`, com `LEGACY_EXEMPT_SPECS` congelada nas 4 specs legadas).
+- **Hardening de regras e skills:** reforça fixtures brutas anonimizadas, Tailwind v4 `@layer components` e smoke visual Playwright (`1280x800`/`390x844`), checklist Terraform (`tf-format` opt-in), inventário `app.routes` Web-BFF, sidecars `.sha256` dinâmicos com `COPY` de `contracts/*.schema.json` e override Node monorepo em `harness.toml`.
+- **Correções em guardas e linters offline:** elimina falsos positivos de `plan.json` em `terraform_guard.py` (`effective_cwd`/`git show <ref>:`/`env -C` em `_skip_wrappers` e globs/subshell), fecha bypasses de *flow mapping*/case-sensitivity/permissões em `check_github_workflows.py` e detecta ciclos desconexos em `check_alembic_migrations.py`.
 
 ## O que mudou na v0.9.0
 

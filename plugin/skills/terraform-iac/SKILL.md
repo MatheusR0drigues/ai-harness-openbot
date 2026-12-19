@@ -36,3 +36,18 @@ Padrão para escrita, revisão e refatoração de código Terraform com foco em 
 - **Identidades distintas para Plan e Apply:** em CI/CD via OIDC/WIF, o workflow de PR executa `terraform plan` com identidade somente leitura (sem permissão de mutação), enquanto o `terraform apply` roda apenas na branch protegida após aprovação, com identidade de escrita vinculada ao ambiente autorizado.
 - **Proibição de execução mutante pelo agente:** o agente pode executar apenas comandos de leitura/validação (`terraform fmt`, `terraform validate`, `terraform plan` sem gravação de segredos), nunca `apply`, `destroy`, `import`, `state`, `taint`, `untaint` ou `force-unlock`.
 - **Proteção contra exposição em artefatos de plano:** nunca redirecione `terraform show -json` ou `terraform output -json`/`-raw` para arquivos persistidos ou logs expostos, pois o JSON do plano e os outputs podem conter atributos sensíveis antes da sanitização.
+
+## 6. Checklist Operacional, Paridade e Formatação (Opt-in)
+
+- **Imagens imutáveis com CD externo:** quando um pipeline externo atualizar a tag/digest de imagem em runtime, declare `lifecycle { ignore_changes = [...] }` no atributo correspondente para impedir *rollback* acidental no `apply`.
+- **Paridade `modules/` ↔ `environments/` e projeto de cota:** mantenha assinaturas, versões e restrições consistentes entre `modules/*` e `environments/*`; quando o provedor exigir projeto de faturamento/cota explícito, configure `user_project_override` e `billing_project`.
+- **Proibido publicar `tfplan.json` e *drift detection*:** nunca publique `tfplan.json` como artifact de CI ou log persistido. Agende *drift detection* periódica somente leitura com `terraform plan -detailed-exitcode` (código `2` sinaliza desvio real).
+- **Gate opt-in `tf-format`:** para manter o pack padrão 100% `stdlib-only`, habilite a checagem de formatação (`terraform fmt -check -recursive`) no `harness.toml` do projeto quando a CLI estiver disponível:
+  ```toml
+  [[gates]]
+  name = "tf-format"
+  command = ["terraform", "fmt", "-check", "-recursive"]
+  group = "stack"
+  fast = true
+  requires_glob = "**/*.tf"
+  ```

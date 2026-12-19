@@ -3,3 +3,12 @@ name = "github"
 description = "Automacao de repositorios GitHub, workflows CI/CD seguros com OIDC e governanca de pipelines."
 agents = ["github-architect"]
 skills = ["pipeline-ci-cd"]
+
+[[gates]]
+name = "github-workflows-lint"
+command = ["python", "harness/packs/github/scripts/check_github_workflows.py"]
+hint = "Pin external actions to 40-char commit SHA, declare least-privilege permissions without write-all, set persist-credentials: false on actions/checkout, and replace indentation tabs with spaces."
+group = "stack"
+fast = true
+timeout = 120
+requires_glob = ".github/workflows/*.y*ml"

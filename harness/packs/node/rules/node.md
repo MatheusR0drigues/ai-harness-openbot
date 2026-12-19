@@ -64,3 +64,5 @@ scripts `lint`, `typecheck` e `test` do `package.json` e o `npm audit`.
 | `node-types` | `npm run typecheck` |
 | `node-tests` | `npm test` |
 | `node-audit` | `npm audit --audit-level=high` |
+
+- **Monorepos e subdiretórios (ex.: `web/package.json`):** por padrão, o pack `node` ativa os gates acima somente com `package.json` na raiz (`requires_glob = "package.json"`). Quando a aplicação Node viver em subdiretório, declare gates explícitos com `--prefix` (ou script equivalente) no `harness.toml` do projeto.

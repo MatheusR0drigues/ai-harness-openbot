@@ -12,11 +12,14 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
+import posixpath
 import re
 import shlex
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal, cast
 
 Dialect = Literal["antigravity", "claude"]
@@ -186,7 +189,23 @@ STRICT_SENSITIVE_GLOB_SAMPLES = (
     "terraform.tfstate.backup",
     "prod.tfvars",
     "prod.tfvars.json",
-    "plan.json",
+)
+PLAN_JSON_GLOB_SAMPLES = ("plan.json",)
+PLAN_JSON_GLOB_HINTS = ("plan", "pla", "lan")
+TERRAFORM_CONTEXT_SEGMENTS = frozenset({"terraform", "tofu", "infra", ".terraform"})
+TERRAFORM_CONTEXT_GLOB_HINTS = ("inf", "ter", "tof")
+CHDIR_CMDS = frozenset({"cd", "chdir", "pushd", "set-location", "sl"})
+PUSHD_CMDS = frozenset({"pushd"})
+POPD_CMDS = frozenset({"popd"})
+_GIT_REF_PREFIX_RE = re.compile(r"^[A-Za-z0-9._/~^@{}+-]+$")
+_UNPARSEABLE_PARTS_SPLIT_RE = re.compile(r"[\s;|&()]+")
+_UNPARSEABLE_TF_CONTEXT_RE = re.compile(
+    r"(?:^|[\s/\\'\"=;|&(])(?:\.terraform|terraform|tofu|infra)(?:$|[\s/\\'\"=;|&)])",
+    re.IGNORECASE,
+)
+_UNPARSEABLE_CHDIR_RE = re.compile(
+    r"(?:^|[\s;|&(])(?:cd|chdir|pushd|set-location|sl)(?:$|[\s;|&)])",
+    re.IGNORECASE,
 )
 TFPLAN_GLOB_SAMPLES = ("tfplan", "plan.tfplan")
 TF_GLOB_HINTS = ("tf", "plan", "state", "var")
@@ -292,10 +311,12 @@ def _shell_path_variants(raw_path: str) -> list[str]:
     return variants
 
 
-def _basename_matches_glob(name: str, samples: Sequence[str]) -> bool:
+def _basename_matches_glob(
+    name: str, samples: Sequence[str], hints: Sequence[str] = TF_GLOB_HINTS
+) -> bool:
     if not any(ch in name for ch in GLOB_CHARS):
         return False
-    if not any(hint in name for hint in TF_GLOB_HINTS):
+    if not any(hint in name for hint in hints):
         return False
     return any(fnmatch.fnmatchcase(sample, name) for sample in samples)
 
@@ -308,8 +329,6 @@ def _is_strictly_sensitive_tf_path(raw_path: str) -> bool:
         name = normalized.rsplit("/", 1)[-1].lower()
         if name.endswith(".tfvars.example"):
             continue
-        if name == "plan.json":
-            return True
         if name.endswith((".tfstate", ".tfvars", ".tfvars.json")):
             return True
         if ".tfstate." in name:
@@ -317,6 +336,151 @@ def _is_strictly_sensitive_tf_path(raw_path: str) -> bool:
         if _basename_matches_glob(name, STRICT_SENSITIVE_GLOB_SAMPLES):
             return True
     return False
+
+
+def _is_plan_json_path(raw_path: str, *, allow_broad_glob: bool = False) -> bool:
+    for candidate in _shell_path_variants(raw_path):
+        normalized = candidate.replace("\\", "/").strip().rstrip("/")
+        if not normalized:
+            continue
+        name = normalized.rsplit("/", 1)[-1].lower().rstrip(".")
+        if not name:
+            continue
+        if name == "plan.json":
+            return True
+        if _basename_matches_glob(name, PLAN_JSON_GLOB_SAMPLES, PLAN_JSON_GLOB_HINTS):
+            return True
+        if (
+            allow_broad_glob
+            and name not in ("*", "**", "*.*", "?")
+            and any(ch in name for ch in GLOB_CHARS)
+            and "." in name
+            and fnmatch.fnmatchcase("plan.json", name)
+        ):
+            return True
+    return False
+
+
+def _segment_matches_tf_context(segment: str) -> bool:
+    low = segment.lower()
+    if low in TERRAFORM_CONTEXT_SEGMENTS:
+        return True
+    return _basename_matches_glob(
+        low, tuple(TERRAFORM_CONTEXT_SEGMENTS), TERRAFORM_CONTEXT_GLOB_HINTS
+    )
+
+
+def _strip_git_ref_prefix(normalized: str) -> tuple[str, bool]:
+    if ":" not in normalized:
+        return normalized, False
+    # Preserve Windows drive letters like `C:/...` or bare `C:`.
+    if (
+        len(normalized) >= 2
+        and normalized[0].isalpha()
+        and normalized[1] == ":"
+        and (len(normalized) == 2 or normalized[2] == "/")
+    ):
+        return normalized, False
+    prefix, rest = normalized.split(":", 1)
+    if not rest:
+        return normalized, False
+    # Git index stage syntax `:0:path` .. `:3:path`.
+    if prefix == "" and len(rest) >= 2 and rest[0].isdigit() and rest[1] == ":":
+        return rest[2:], True
+    # Single ASCII letter prefix is treated as a Windows drive-relative path (`C:path`).
+    if len(prefix) == 1 and prefix.isalpha():
+        return normalized, False
+    if (not prefix or _GIT_REF_PREFIX_RE.match(prefix)) and not any(
+        ch in prefix for ch in GLOB_CHARS
+    ):
+        return rest, True
+    return normalized, False
+
+
+def _has_terraform_dir_markers(directory: Path) -> bool:
+    try:
+        if not directory.exists() or not directory.is_dir():
+            return False
+        for entry in directory.iterdir():
+            low_name = entry.name.lower()
+            if low_name == ".terraform" or low_name.endswith((".tf", ".tofu")):
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def _is_terraform_context_path(raw_path: str, cwd: Path | None = None) -> bool:
+    base_cwd = Path.cwd() if cwd is None else cwd
+    base_cwd_posix = str(base_cwd).replace("\\", "/")
+    for candidate in _shell_path_variants(raw_path):
+        normalized = candidate.replace("\\", "/").strip().rstrip("/")
+        if not normalized:
+            continue
+        normalized, had_git_ref = _strip_git_ref_prefix(normalized)
+        normalized = normalized.rstrip("/")
+        if not normalized:
+            continue
+        logical = posixpath.normpath(normalized)
+        dir_part = posixpath.dirname(logical)
+        if dir_part:
+            segments = [seg for seg in dir_part.split("/") if seg and seg != "."]
+            if any(_segment_matches_tf_context(seg) for seg in segments):
+                return True
+
+        # Non-relative git object specs (`HEAD:specs/feature/plan.json`) are repo-root relative.
+        if had_git_ref and not normalized.startswith(("./", "../")):
+            continue
+
+        is_abs = (
+            normalized.startswith("/")
+            or (len(normalized) >= 3 and normalized[0].isalpha() and normalized[1:3] == ":/")
+            or os.path.isabs(normalized)
+        )
+        effective_posix = (
+            logical if is_abs else posixpath.normpath(f"{base_cwd_posix.rstrip('/')}/{logical}")
+        )
+        effective_dir = posixpath.dirname(effective_posix)
+        if effective_dir:
+            eff_segments = [seg for seg in effective_dir.split("/") if seg and seg != "."]
+            if any(_segment_matches_tf_context(seg) for seg in eff_segments):
+                return True
+
+        fs_path = Path(effective_posix)
+        parent_dir = fs_path.parent
+        parent_has_glob = any(ch in str(parent_dir) for ch in GLOB_CHARS)
+        name_has_glob = any(ch in fs_path.name for ch in GLOB_CHARS)
+
+        if not parent_has_glob and _has_terraform_dir_markers(parent_dir):
+            return True
+
+        try:
+            path_exists = False if name_has_glob or parent_has_glob else os.path.lexists(fs_path)
+            parent_exists = False if parent_has_glob else os.path.lexists(parent_dir)
+        except OSError:
+            return True
+
+        if path_exists or parent_exists:
+            probe = parent_dir if (name_has_glob or not path_exists) else fs_path
+            try:
+                resolved_str = os.path.realpath(probe)
+            except OSError:
+                return True
+            resolved_path = Path(resolved_str)
+            resolved_parent = (
+                resolved_path if (name_has_glob or not path_exists) else resolved_path.parent
+            )
+            if _has_terraform_dir_markers(resolved_parent):
+                return True
+            if any(_segment_matches_tf_context(part) for part in resolved_parent.parts):
+                return True
+    return False
+
+
+def _is_contextual_plan_json_path(raw_path: str, cwd: Path | None = None) -> bool:
+    if not _is_terraform_context_path(raw_path, cwd=cwd):
+        return False
+    return _is_plan_json_path(raw_path, allow_broad_glob=True)
 
 
 def _is_literal_tfplan_path(raw_path: str) -> bool:
@@ -420,9 +584,9 @@ def _skip_wrappers(stage: Sequence[str]) -> list[str]:
             idx += 1
             value_flags = WRAPPER_VALUE_FLAGS.get(matched_wrapper, frozenset())
             while idx < n and _strip_quotes(stage[idx]).startswith("-"):
-                flag = _strip_quotes(stage[idx]).lower()
+                raw_flag = _strip_quotes(stage[idx])
                 idx += 1
-                if flag in value_flags and idx < n:
+                if raw_flag in value_flags and idx < n:
                     idx += 1
             if (
                 matched_wrapper == "timeout"
@@ -718,6 +882,10 @@ def _token_has_sensitive_tf_path(token: str) -> bool:
     return _token_matches_path(token, _is_sensitive_tf_path)
 
 
+def _token_has_contextual_plan_json(token: str) -> bool:
+    return _token_matches_path(token, _is_contextual_plan_json_path)
+
+
 def _stage_is_disallowed_show_json_downstream(stage: Sequence[str]) -> bool:
     if _stage_has_file_redirection(stage):
         return True
@@ -961,30 +1129,155 @@ def _try_ps_var_assignment(
     return False
 
 
-def _check_command(command: str, depth: int = 0) -> Decision | None:
+def _is_dynamic_path(raw: str) -> bool:
+    return raw == "-" or "$" in raw or "%" in raw or "`" in raw
+
+
+def _extract_chdir_target(args: Sequence[str]) -> str | None:
+    idx = 0
+    n = len(args)
+    while idx < n:
+        raw = args[idx]
+        if raw in REDIR_OPS or raw in ("<", "<<"):
+            idx += 2
+            continue
+        tok = _strip_quotes(raw).strip()
+        if not tok:
+            idx += 1
+            continue
+        low = tok.lower()
+        if low in ("-path", "-literalpath"):
+            if idx + 1 < n:
+                return _strip_quotes(args[idx + 1]).strip()
+            return None
+        if low.startswith(("-path=", "-literalpath=", "-path:", "-literalpath:")):
+            return _strip_quotes(re.split(r"[=:]", tok, maxsplit=1)[1]).strip()
+        if low == "/d":
+            idx += 1
+            continue
+        if tok == "--":
+            if idx + 1 < n:
+                return _strip_quotes(args[idx + 1]).strip()
+            return None
+        if tok != "-" and tok.startswith("-"):
+            idx += 1
+            continue
+        return tok
+    return None
+
+
+def _apply_chdir(
+    current_cwd: Path | None, current_cwd_tf: bool, target: str
+) -> tuple[Path | None, bool]:
+    cleaned = _strip_quotes(target).strip()
+    if not cleaned:
+        return current_cwd, current_cwd_tf
+    if _is_dynamic_path(cleaned):
+        return current_cwd, True
+    norm = cleaned.replace("\\", "/")
+    is_abs = (
+        norm.startswith("/")
+        or (len(norm) >= 3 and norm[0].isalpha() and norm[1:3] == ":/")
+        or os.path.isabs(norm)
+    )
+    base_cwd = Path.cwd() if current_cwd is None else current_cwd
+    base_posix = str(base_cwd).replace("\\", "/").rstrip("/")
+    combined = norm if is_abs else f"{base_posix}/{norm}"
+    new_cwd = Path(posixpath.normpath(combined))
+    # Keep fail-closed flag when moving relatively from an unknown dynamic cwd.
+    if current_cwd_tf and not is_abs:
+        return new_cwd, True
+    return new_cwd, False
+
+
+def _extract_env_chdir(
+    wrapper_prefix: Sequence[str], base_cwd: Path | None, base_cwd_tf: bool
+) -> tuple[Path | None, bool]:
+    cwd = base_cwd
+    cwd_tf = base_cwd_tf
+    idx = 0
+    n = len(wrapper_prefix)
+    while idx < n:
+        if _cmd_matches(wrapper_prefix[idx], frozenset({"env"})):
+            idx += 1
+            while idx < n:
+                raw = _strip_quotes(wrapper_prefix[idx])
+                if not raw.startswith("-"):
+                    break
+                if raw in ("-C", "--chdir") and idx + 1 < n:
+                    cwd, cwd_tf = _apply_chdir(cwd, cwd_tf, wrapper_prefix[idx + 1])
+                    idx += 2
+                    continue
+                if raw.startswith(("--chdir=", "-C=")):
+                    cwd, cwd_tf = _apply_chdir(cwd, cwd_tf, raw.split("=", 1)[1])
+                    idx += 1
+                    continue
+                if raw.startswith("-C") and len(raw) > 2 and not raw.startswith("-C="):
+                    cwd, cwd_tf = _apply_chdir(cwd, cwd_tf, raw[2:])
+                    idx += 1
+                    continue
+                if raw in WRAPPER_VALUE_FLAGS["env"] and idx + 1 < n:
+                    idx += 2
+                    continue
+                idx += 1
+            continue
+        idx += 1
+    return cwd, cwd_tf
+
+
+def _check_command_with_tf(command: str, depth: int = 0) -> tuple[Decision | None, bool]:
     if depth > 6:
-        return Decision("deny", "BLOCKED: nested shell command depth exceeded.")
+        return Decision("deny", "BLOCKED: nested shell command depth exceeded."), True
     command, herestring_subexprs, herestring_bodies = _preprocess_ps_herestrings(command)
+    subshell_has_tf = False
     for nested in [*herestring_subexprs, *_extract_subshells(command)]:
-        decision = _check_command(nested, depth + 1)
+        decision, nested_tf = _check_command_with_tf(nested, depth + 1)
         if decision is not None:
-            return decision
+            return decision, True
+        subshell_has_tf = subshell_has_tf or nested_tf
     tokens = _tokenize_shell(command)
     if tokens is None:
         for body in herestring_bodies:
-            decision = _check_command(body, depth + 1)
+            decision, body_tf = _check_command_with_tf(body, depth + 1)
             if decision is not None:
-                return decision
+                return decision, True
+            subshell_has_tf = subshell_has_tf or body_tf
         low = command.lower()
+        parts = [
+            cleaned
+            for part in _UNPARSEABLE_PARTS_SPLIT_RE.split(command)
+            if (cleaned := part.strip("'\""))
+        ]
+        has_plan_token = any(_is_plan_json_path(part, allow_broad_glob=True) for part in parts)
+        has_tf_context_or_cd = bool(
+            _UNPARSEABLE_TF_CONTEXT_RE.search(low) or _UNPARSEABLE_CHDIR_RE.search(low)
+        )
         if (
             "terraform" in low
             or "tofu" in low
-            or any(_token_has_sensitive_tf_path(part.strip("'\"")) for part in command.split())
+            or (has_plan_token and has_tf_context_or_cd)
+            or any(
+                _token_has_sensitive_tf_path(part) or _token_has_contextual_plan_json(part)
+                for part in parts
+            )
         ):
-            return Decision("deny", "BLOCKED: unreadable shell command mentioning terraform/tofu.")
-        return None
+            return (
+                Decision("deny", "BLOCKED: unreadable shell command mentioning terraform/tofu."),
+                True,
+            )
+        return None, subshell_has_tf
+    pipelines = _split_pipelines(tokens)
+    in_tf_cmd = subshell_has_tf or any(
+        bool(stripped := _skip_wrappers(stage))
+        and _cmd_matches(stripped[0], frozenset({"terraform", "tofu"}))
+        for pipeline in pipelines
+        for stage in pipeline
+    )
     var_to_herestrings: dict[str, set[int]] = {}
-    for pipeline in _split_pipelines(tokens):
+    effective_cwd: Path | None = None
+    effective_cwd_tf = False
+    dir_stack: list[tuple[Path | None, bool]] = []
+    for pipeline in pipelines:
         for idx, stage in enumerate(pipeline):
             downstream = pipeline[idx + 1 :]
             if _try_ps_var_assignment(stage, downstream, var_to_herestrings):
@@ -993,15 +1286,22 @@ def _check_command(command: str, depth: int = 0) -> Decision | None:
             if used_hs and not _stage_allows_raw_herestring_prose(stage, downstream):
                 for hs_idx in sorted(used_hs):
                     if 0 <= hs_idx < len(herestring_bodies):
-                        decision = _check_command(herestring_bodies[hs_idx], depth + 1)
+                        decision, body_tf = _check_command_with_tf(
+                            herestring_bodies[hs_idx], depth + 1
+                        )
                         if decision is not None:
-                            return decision
+                            return decision, True
+                        in_tf_cmd = in_tf_cmd or body_tf
             decision = _check_tf_stage(stage, downstream, depth)
             if decision is not None:
-                return decision
+                return decision, True
             if _stage_is_metadata_only_check(stage):
                 continue
             stripped_stage = _skip_wrappers(stage)
+            wrapper_prefix = stage[: len(stage) - len(stripped_stage)]
+            stage_cwd, stage_cwd_tf = _extract_env_chdir(
+                wrapper_prefix, effective_cwd, effective_cwd_tf
+            )
             allows_exclude = bool(stripped_stage) and _cmd_matches(
                 stripped_stage[0], LISTING_EXCLUDE_CMDS
             )
@@ -1011,21 +1311,60 @@ def _check_command(command: str, depth: int = 0) -> Decision | None:
                 if tok_idx == 0
                 or not (allows_exclude and _strip_quotes(stage[tok_idx - 1]).lower() == "-exclude")
             ]
-            if any(_token_has_strictly_sensitive_tf_path(tok) for tok in check_tokens):
-                return Decision(
-                    "deny",
-                    "BLOCKED: reading or writing Terraform state, tfvars, or plan.json files "
-                    "is prohibited for agents.",
+
+            def _matches_broad_plan(raw_path: str) -> bool:
+                return _is_plan_json_path(raw_path, allow_broad_glob=True)
+
+            def _matches_stage_ctx_plan(raw_path: str, cwd: Path | None = stage_cwd) -> bool:
+                return _is_contextual_plan_json_path(raw_path, cwd)
+
+            has_blocked_plan_json = any(
+                ((in_tf_cmd or stage_cwd_tf) and _token_matches_path(tok, _matches_broad_plan))
+                or _token_matches_path(tok, _matches_stage_ctx_plan)
+                for tok in check_tokens
+            )
+            if (
+                any(_token_has_strictly_sensitive_tf_path(tok) for tok in check_tokens)
+                or has_blocked_plan_json
+            ):
+                return (
+                    Decision(
+                        "deny",
+                        "BLOCKED: reading or writing Terraform state, tfvars, or plan.json files "
+                        "is prohibited for agents.",
+                    ),
+                    in_tf_cmd,
                 )
             if any(
                 _token_has_tfplan_path(tok) for tok in check_tokens
             ) and not _stage_allows_tfplan_tokens(stage):
-                return Decision(
-                    "deny",
-                    "BLOCKED: Terraform plan files may only be created with `plan -out`, "
-                    "inspected via `show`, or removed.",
+                return (
+                    Decision(
+                        "deny",
+                        "BLOCKED: Terraform plan files may only be created with `plan -out`, "
+                        "inspected via `show`, or removed.",
+                    ),
+                    in_tf_cmd,
                 )
-    return None
+            if stripped_stage and not downstream:
+                if _cmd_matches(stripped_stage[0], CHDIR_CMDS):
+                    target = _extract_chdir_target(stripped_stage[1:])
+                    if target is not None:
+                        if _cmd_matches(stripped_stage[0], PUSHD_CMDS):
+                            dir_stack.append((effective_cwd, effective_cwd_tf))
+                        effective_cwd, effective_cwd_tf = _apply_chdir(
+                            stage_cwd, stage_cwd_tf, target
+                        )
+                elif _cmd_matches(stripped_stage[0], POPD_CMDS):
+                    if dir_stack:
+                        effective_cwd, effective_cwd_tf = dir_stack.pop()
+                    else:
+                        effective_cwd_tf = True
+    return None, in_tf_cmd
+
+
+def _check_command(command: str, depth: int = 0) -> Decision | None:
+    return _check_command_with_tf(command, depth)[0]
 
 
 def decide(tool: str, args: dict[str, object]) -> Decision | None:
@@ -1034,7 +1373,7 @@ def decide(tool: str, args: dict[str, object]) -> Decision | None:
         return _check_command(_extract_command(args))
     if tool in FILE_TOOLS or ("url" not in tool.lower() and FILE_HINT.search(tool)):
         for path in _paths(args):
-            if _is_sensitive_tf_path(path):
+            if _is_sensitive_tf_path(path) or _is_contextual_plan_json_path(path):
                 return Decision(
                     "deny",
                     "BLOCKED: reading or writing Terraform state, tfvars, or plan files "

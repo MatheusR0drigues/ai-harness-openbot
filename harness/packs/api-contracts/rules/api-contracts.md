@@ -23,4 +23,6 @@ Diretrizes aplicadas quando o trabalho toca contratos em `contracts/`, `schemas/
 
 - Todo arquivo `*.schema.json` em `contracts/` deve possuir um sidecar irmão `.sha256` gerado no produtor com `python harness/packs/api-contracts/scripts/check_contract_hashes.py --write`.
 - O cálculo de digest normaliza quebras de linha para LF (`\n`), garantindo paridade determinística entre Windows e Linux.
+- **Proibido hash SHA-256 *hardcoded* em testes consumidores:** leia o digest dinamicamente do sidecar `.sha256` em disco ao validar contratos no consumidor, sem duplicar strings hexadecimais literais no código de teste.
+- **Empacotamento em containers de produção:** inclua `contracts/*.schema.json` (e os sidecars `.sha256` quando verificados em runtime) nas instruções `COPY` do `Dockerfile` para evitar ausência de esquema após o build.
 - Consulte as skills `json-schema-cross-repo`, `openapi-contract-first` e `cross-repo-handoff` para fluxos completos e orçamento de contexto multi-repositório.

@@ -68,3 +68,8 @@ Vale para qualquer mudança visual ou estrutural de HTML, CSS ou componentes de 
 - **Dark Mode por elevação tonal:** evite preto puro (`#000000`) e branco puro (`#FFFFFF`) em grandes
   superfícies; parta de base escura controlada (ex.: `#121212`) e eleve gradualmente a luminância de
   cartões e modais.
+
+## Estilização (Tailwind v4) e Smoke Visual
+
+- Em Tailwind v4, envolva classes utilitárias ou componentes CSS customizados em `@layer components` para preservar a cascata sobre utilitários sem conflito de especificidade.
+- Execute smoke visual ao menos nos viewports `1280x800` (desktop) e `390x844` (mobile), verificando ausência de clipping em textos/controles, `overflow` horizontal indesejado e comportamento estável de *Scroll Anchoring* durante atualizações dinâmicas.

@@ -43,6 +43,7 @@ EXPECTED_GATES = {
         "py-audit",
         "py-determinism",
         "py-comments",
+        "py-alembic",
     ),
     "node": ("node-lint", "node-types", "node-tests", "node-audit"),
     "web-ui": (),
@@ -55,7 +56,7 @@ EXPECTED_GATES = {
     "terraform": ("terraform-sanity",),
     "azure-cloud": (),
     "ai-engineering": (),
-    "github": (),
+    "github": ("github-workflows-lint",),
     "release-craft": ("changelog-sanity", "version-bump"),
     "chatbot-agents": (),
 }
@@ -64,12 +65,14 @@ FAST_GATES = {
     "py-lint",
     "py-determinism",
     "py-comments",
+    "py-alembic",
     "node-lint",
     "node-types",
     "spark-antipatterns",
     "contract-hashes",
     "pbip-sanity",
     "terraform-sanity",
+    "github-workflows-lint",
     "changelog-sanity",
 }
 PT_PT_WORDS = re.compile(
@@ -180,6 +183,7 @@ def test_pack_rules_folder_matches_declared_rules(name: str) -> None:
         "api-contracts",
         "bi-pbip",
         "terraform",
+        "github",
         "release-craft",
     ],
 )

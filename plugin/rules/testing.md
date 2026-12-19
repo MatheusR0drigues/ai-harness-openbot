@@ -26,6 +26,7 @@ description: "Convenções de testes automatizados ao criar ou editar arquivos d
 
 - Escreva arquivos apenas em diretórios temporários (`tmp_path` no pytest); nunca no repositório a partir de um teste.
 - Fixtures são sintéticas e anonimizadas: sem nomes reais, e-mails, URLs de perfis, cookies ou tokens.
+- Cada novo cliente ou parser de API externa exige ao menos 1 fixture bruto real anonimizado, preservando envelope de plataforma, tipos JSON peculiares e limites oficiais documentados (sem PII nem segredos).
 - Segredos fictícios são montados em tempo de execução (concatenação) para o scanner de segredos não acusar o arquivo de teste.
 
 ## Disciplina com Falhas

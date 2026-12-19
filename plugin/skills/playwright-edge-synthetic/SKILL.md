@@ -24,8 +24,9 @@ Use esta skill para configurar testes E2E determinísticos, inspeção HTTP de f
 - Leia `response.headersArray()` para auditar múltiplos cabeçalhos `Set-Cookie` brutos, garantindo cookies `__Host-` ou `__session` host-only (sem `Domain=`, com `Secure; HttpOnly; SameSite=Lax; Path=/`).
 - Valide rejeição HTTP `403` para mutações (`POST`/`PATCH`/`DELETE`) com `Origin` cross-site ou sem cabeçalho CSRF customizado.
 
-## 4. CI Otimizado e Sintético `@smoke`
+## 4. Smoke Visual, CI Otimizado e Sintético `@smoke`
 
+- Execute smoke visual ao menos nos viewports `1280x800` (desktop) e `390x844` (mobile), validando ausência de clipping em elementos interativos, `overflow` horizontal indevido e estabilidade de *Scroll Anchoring* após mutações dinâmicas do DOM.
 - No CI, instale apenas o Chromium (`npx playwright install --with-deps chromium`) sem cache de binários do navegador.
-- Configure `retries: process.env.CI ? 1 : 0` e `trace: "retain-on-failure"`, condicionando `actions/upload-artifact` a `if: failure()` com `retention-days: 7`.
+- Configure `retries: process.env.CI ? 1 : 0` e `trace: "retain-on-failure"` (ou passe `--trace=retain-on-failure` no CLI), condicionando `actions/upload-artifact` a `if: failure()` com `retention-days: 7`.
 - Agende o workflow sintético `@smoke` somente leitura em minuto primo/ímpar fora de pico (`23 */6 * * *`) acompanhado de `workflow_dispatch`.

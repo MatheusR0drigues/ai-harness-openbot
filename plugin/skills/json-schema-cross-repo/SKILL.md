@@ -28,3 +28,5 @@ Use esta skill ao definir, evoluir ou validar contratos JSON Schema compartilhad
 - No repositório produtor, gere ou atualize os sidecars normalizados em LF com:
   `python harness/packs/api-contracts/scripts/check_contract_hashes.py --write`
 - No consumidor e no produtor, o gate rápido `contract-hashes` verifica que todos os contratos sob `contracts/` e os declarados em `[ecosystem].contracts` no `harness.toml` estão sincronizados com seus `.sha256`.
+- **Proibido hash SHA-256 *hardcoded* em testes consumidores:** leia dinamicamente o arquivo sidecar `.sha256` em disco ao comparar o digest calculado sobre o esquema, evitando hashes literais desatualizados nos testes.
+- **Containers de produção:** quando o serviço carregar ou validar contratos em runtime, garanta que o `Dockerfile` inclua `COPY` de `contracts/*.schema.json` (e dos respectivos `.sha256` se checados na inicialização).

@@ -12,12 +12,12 @@
     "scripts/harness/config.py": "31320102713014fd27c232c39ff9e1bb3ee7abb2c59a9b7fc7fefc38e8ede013",
     "scripts/harness/dag_runner.py": "a2c0c750bf5a0ca81599db1b5671ede3134454ceede929779de6cf9528a544ae",
     "scripts/harness/dialect.py": "810a026836ee4677eb742e7bf63ac86f2d0abbc3489a88288f8681d73fd067b7",
-    "scripts/harness/doctor.py": "31b0bbac308722f401f1bcb09b062698905042f62ca51d3f640dbfefb3cb8ef6",
+    "scripts/harness/doctor.py": "6f9a9de7f70341280455ca94f34fc601a0c88523da2ab234aa0f6b8a9816ac02",
     "scripts/harness/guards.py": "7120de32e863819fd8dd06f029bc5cc1794e7562102f3d3ba25090ba762b7fb0",
     "scripts/harness/hook.py": "b44b6bd5c4b29d594f397f3ccb902a3ceeae521fec318747a62cb518368c4f70",
     "scripts/harness/init.py": "3993a3ccf28894a2194ff00f57b2f2bc7cdf827f55f4b79e800eb4a36ab589de",
     "scripts/harness/payload.py": "1e50c065f4a3afaf77737f15bddbf82deb6dff4791727881846e548db5fca2e2",
-    "scripts/harness/validate_spec.py": "a5ea554af8575e3e3ead7132620b23d846069465f9bbeabcbb7f2ca2884b33fa",
+    "scripts/harness/validate_spec.py": "26ccb64ece3f4d5764c3205c4498dd40c3ae7a942279ed788f215007b8849260",
     "scripts/harness/verify.py": "7d21e18e434898871e9c9c932a8a54e9bcf803316470dd9bafefbfc1aeb25526"
   },
   "version": 2

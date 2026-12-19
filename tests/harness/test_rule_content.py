@@ -1459,3 +1459,130 @@ def test_orchestrator_does_not_replace_independent_tier2_review(rel_path: str) -
         "Tier 2",
     )
     assert missing_terms(text, required) == [], f"{rel_path} missing Tier 2 review guard"
+
+
+def test_testing_rule_and_write_tests_require_anonymized_raw_api_fixture() -> None:
+    """Requisito 5.1: testing rule and write-tests require 1 raw anonymized API fixture."""
+    testing_path = PLUGIN / "rules" / "testing.md"
+    write_tests_path = PLUGIN / "skills" / "write-tests" / "SKILL.md"
+    assert testing_path.stat().st_size < 24_000
+
+    required = (
+        "1 fixture bruto real anonimizado",
+        "envelope de plataforma",
+        "tipos JSON peculiares",
+        "limites oficiais",
+        "API externa",
+    )
+    for target in (testing_path, write_tests_path):
+        text = target.read_text(encoding="utf-8")
+        assert missing_terms(text, required) == [], f"{target.name} missing raw API fixture terms"
+
+
+def test_web_ui_rule_and_playwright_skill_cover_hardening_checklists() -> None:
+    """Requisito 5.2: ui_ux_design and playwright-edge-synthetic cover Tailwind v4 and E2E."""
+    ui_path = ROOT / "harness" / "packs" / "web-ui" / "rules" / "ui_ux_design.md"
+    pw_path = PLUGIN / "skills" / "playwright-edge-synthetic" / "SKILL.md"
+    assert ui_path.stat().st_size < 24_000
+
+    ui_text = ui_path.read_text(encoding="utf-8")
+    assert "__Host-" not in ui_text
+    ui_required = (
+        "@layer components",
+        "Tailwind v4",
+        "1280x800",
+        "390x844",
+        "clipping",
+        "overflow",
+        "Scroll Anchoring",
+    )
+    assert missing_terms(ui_text, ui_required) == [], "ui_ux_design.md missing hardening terms"
+
+    pw_text = pw_path.read_text(encoding="utf-8")
+    pw_required = (
+        "1280x800",
+        "390x844",
+        "clipping",
+        "overflow",
+        "Scroll Anchoring",
+        "bypassCSP: false",
+        "APIRequestContext",
+        "maxRedirects: 0",
+        "headersArray()",
+        "--trace=retain-on-failure",
+    )
+    assert missing_terms(pw_text, pw_required) == [], (
+        "playwright-edge-synthetic/SKILL.md missing hardening terms"
+    )
+
+
+def test_terraform_rule_and_skill_cover_hardening_checklist() -> None:
+    """Requisito 5.3 e D6=A: lifecycle, paridade modules/envs, quota project e opt-in tf-format."""
+    targets = (
+        ROOT / "harness" / "packs" / "terraform" / "rules" / "terraform.md",
+        PLUGIN / "skills" / "terraform-iac" / "SKILL.md",
+    )
+    assert targets[0].stat().st_size < 24_000
+
+    required = (
+        "ignore_changes",
+        "modules/",
+        "environments/",
+        "user_project_override",
+        "billing_project",
+        "tfplan.json",
+        "-detailed-exitcode",
+        "tf-format",
+        "terraform fmt -check -recursive",
+    )
+    for target in targets:
+        text = target.read_text(encoding="utf-8")
+        assert missing_terms(text, required) == [], f"{target.name} missing terraform checklist"
+
+
+def test_web_bff_rule_and_auth_skill_cover_app_routes_inventory() -> None:
+    """Requisito 5.4: inventário app.routes para CSRF/OIDC e __session host-only."""
+    targets = (
+        ROOT / "harness" / "packs" / "web-bff" / "rules" / "web-bff.md",
+        PLUGIN / "skills" / "auth-bff-oauth" / "SKILL.md",
+    )
+    assert targets[0].stat().st_size < 24_000
+
+    required = (
+        "app.routes",
+        "CSRF",
+        "OIDC",
+        "__session",
+        "host-only",
+        "Firebase Hosting",
+    )
+    for target in targets:
+        text = target.read_text(encoding="utf-8")
+        assert missing_terms(text, required) == [], f"{target.name} missing BFF inventory terms"
+
+
+def test_api_contracts_rule_and_skill_forbid_hardcoded_hashes_and_require_copy() -> None:
+    """Requisito 5.5: leitura dinâmica de sidecar .sha256 e COPY de contratos no container."""
+    targets = (
+        ROOT / "harness" / "packs" / "api-contracts" / "rules" / "api-contracts.md",
+        PLUGIN / "skills" / "json-schema-cross-repo" / "SKILL.md",
+    )
+    assert targets[0].stat().st_size < 24_000
+
+    required = (
+        "hardcoded",
+        ".sha256",
+        "contracts/*.schema.json",
+        "COPY",
+    )
+    for target in targets:
+        text = target.read_text(encoding="utf-8")
+        assert missing_terms(text, required) == [], f"{target.name} missing contracts terms"
+
+
+def test_node_rule_documents_monorepo_harness_toml_override() -> None:
+    """D7=A: documenta override em harness.toml para monorepos com subdiretórios Node."""
+    node_rule = ROOT / "harness" / "packs" / "node" / "rules" / "node.md"
+    assert node_rule.stat().st_size < 24_000
+    text = node_rule.read_text(encoding="utf-8")
+    assert missing_terms(text, ("harness.toml", "web/package.json")) == []

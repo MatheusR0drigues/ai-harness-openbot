@@ -36,5 +36,6 @@ Quando o BFF operar atrás de rewrites da CDN do Firebase Hosting (que descarta 
 ## Proteção CSRF, Rotação e Encerramento
 
 - Rotas de mutação (`POST`, `PUT`, `PATCH`, `DELETE`) autenticadas por cookie exigem proteção contra CSRF: validação estrita de `Origin`/`Referer`, cabeçalhos customizados ou token anti-CSRF sincronizado por sessão, além de bloqueio CORS sem curinga (`*`) com `credentials: true`.
+- **Receita de teste de inventário (`app.routes`):** adicione um teste determinístico que inspeciona `app.routes` em memória, garante que toda rota de mutação fora da *allowlist* explícita (ex.: login/callback OIDC e saúde) exige a dependência/middleware de proteção CSRF, e valida que as rotas OIDC emitem sessão `__Host-` (ou `__session` *host-only* sob rewrite do Firebase Hosting).
 - Realize **rotação automática de `refresh_token`** no BFF com detecção de reuso (revogando a família de sessão em caso de replay).
 - No logout, invalide a sessão no store do BFF, revogue o token no provedor quando suportado e expire o cookie com `Max-Age=0`.

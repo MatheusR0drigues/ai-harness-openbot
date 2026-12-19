@@ -18,6 +18,7 @@ Diretrizes aplicáveis a backends web que atendem SPAs/interfaces e mediam auten
 - Todo cookie de sessão emitido pelo BFF usa prefixo **`__Host-`** (ex.: `__Host-session`) com `Path=/`, sem atributo `Domain`, e flags obrigatórias **`HttpOnly; Secure; SameSite=Lax`** (ou `SameSite=Strict` quando não houver redirecionamento externo na entrada).
 - **Condição de contorno (Firebase Hosting):** quando o BFF operar atrás de rewrites de CDN do Firebase Hosting (que remove todos os cookies exceto `__session`), adote obrigatoriamente o nome exato **`__session`** mantendo semântica estrita *host-only* (`Path=/`, sem atributo `Domain`, `HttpOnly`, `Secure` e `SameSite=Lax`), acompanhado de `Cache-Control: private, no-store` em todas as respostas `/api/**` e validação *fail-closed* de `X-Forwarded-Host` contra `ALLOWED_PUBLIC_HOSTS` e `PUBLIC_ORIGIN` fixo no backend.
 - Toda rota de mutação (`POST`, `PUT`, `PATCH`, `DELETE`) autenticada por cookie exige proteção **CSRF** (validação estrita de `Origin`/`Referer`, cabeçalho customizado ou token anti-CSRF sincronizado na sessão) e CORS sem curinga (`*`) quando `credentials: true` estiver ativo.
+- **Teste de inventário de rotas (`app.routes`):** mantenha um teste determinístico percorrendo `app.routes` (ou registro equivalente de rotas) para garantir que toda rota de mutação fora de uma *allowlist* explícita (callback OIDC / endpoints públicos) aplique verificação CSRF e que as rotas OIDC preservem o contrato `__Host-` (ou `__session` *host-only* sob rewrite do Firebase Hosting).
 
 ## Fronteiras de Monólito Modular
 

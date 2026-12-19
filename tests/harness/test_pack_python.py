@@ -8,10 +8,12 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import audit_deps
+import check_alembic_migrations
 import check_test_determinism
 import config
 import pytest
 import verificar_comentarios
+import verify
 from audit_deps import FAIL_BANNER, OK_BANNER, Completed, audit
 
 
@@ -540,3 +542,228 @@ def test_comments_unreadable_notebook_exits_2(tmp_path: Path) -> None:
     write(tmp_path / "nb.ipynb", "not json")
 
     assert verificar_comentarios.main([], tmp_path) == 2
+
+
+# check_alembic_migrations
+
+
+def test_alembic_gate_registered_and_static_ast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pack = config.load_pack(config.REPO_ROOT, "python")
+    gate = next(g for g in pack.gates if g.name == "py-alembic")
+
+    assert gate.group == "stack"
+    assert gate.fast is True
+    assert gate.requires_glob == "**/migrations/versions/*.py"
+    assert gate.command == ("python", "harness/packs/python/scripts/check_alembic_migrations.py")
+
+    write(
+        tmp_path / "migrations" / "versions" / "001_init.py",
+        'revision = "001_init"\ndown_revision = None\nraise RuntimeError("boom")\n',
+    )
+    monkeypatch.chdir(tmp_path)
+
+    assert check_alembic_migrations.main([]) == 0
+
+
+def test_alembic_rejects_revision_over_32_chars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    long_rev = "a" * 33
+    write(
+        tmp_path / "migrations" / "versions" / "001_long.py",
+        f'# migration\nrevision = "{long_rev}"\ndown_revision = None\n',
+    )
+    monkeypatch.chdir(tmp_path)
+
+    code = check_alembic_migrations.main([])
+    out = capsys.readouterr().out
+
+    assert code == 1
+    assert "migrations/versions/001_long.py:2" in out
+    assert long_rev in out
+    assert "VARCHAR(32)" in out
+
+
+@pytest.mark.parametrize(
+    ("files", "expected_code", "expected_substrings"),
+    [
+        pytest.param(
+            {
+                "migrations/versions/001.py": 'revision = "r1"\ndown_revision = None\n',
+                "migrations/versions/002.py": 'revision = "r2"\ndown_revision = "r1"\n',
+            },
+            0,
+            (),
+            id="linear_valid",
+        ),
+        pytest.param(
+            {
+                "migrations/versions/001.py": 'revision = "r1"\ndown_revision = None\n',
+                "migrations/versions/002a.py": 'revision = "r2a"\ndown_revision = "r1"\n',
+                "migrations/versions/002b.py": 'revision = "r2b"\ndown_revision = "r1"\n',
+                "migrations/versions/003.py": 'revision = "r3"\ndown_revision = ("r2a", "r2b")\n',
+            },
+            0,
+            (),
+            id="merge_revision_valid",
+        ),
+        pytest.param(
+            {
+                "migrations/versions/001.py": 'revision = "r1"\ndown_revision = None\n',
+                "migrations/versions/002a.py": 'revision = "r2a"\ndown_revision = "r1"\n',
+                "migrations/versions/002b.py": 'revision = "r2b"\ndown_revision = "r1"\n',
+            },
+            1,
+            ("head", "r2a", "r2b"),
+            id="two_concurrent_heads",
+        ),
+        pytest.param(
+            {
+                "migrations/versions/001.py": 'revision = "r1"\ndown_revision = None\n',
+                "migrations/versions/002.py": 'revision = "r1"\ndown_revision = None\n',
+            },
+            1,
+            ("migrations/versions/001.py:1", "migrations/versions/002.py:1", "r1"),
+            id="duplicate_revision",
+        ),
+        pytest.param(
+            {
+                "migrations/versions/001.py": 'revision = "r1"\ndown_revision = "missing_rev"\n',
+            },
+            1,
+            ("migrations/versions/001.py:2", "missing_rev"),
+            id="missing_down_revision",
+        ),
+        pytest.param(
+            {
+                "migrations/versions/001.py": 'revision = "r1"\ndown_revision = "r2"\n',
+                "migrations/versions/002.py": 'revision = "r2"\ndown_revision = "r1"\n',
+            },
+            1,
+            ("0 heads", "cycle"),
+            id="cycle_zero_heads",
+        ),
+        pytest.param(
+            {
+                "migrations/versions/001.py": 'revision = "a"\ndown_revision = None\n',
+                "migrations/versions/002.py": 'revision = "b"\ndown_revision = "a"\n',
+                "migrations/versions/003.py": 'revision = "c"\ndown_revision = "d"\n',
+                "migrations/versions/004.py": 'revision = "d"\ndown_revision = "c"\n',
+            },
+            1,
+            ("c", "d", "unreachable"),
+            id="disconnected_cycle_with_valid_chain",
+        ),
+    ],
+)
+def test_alembic_graph_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    files: dict[str, str],
+    expected_code: int,
+    expected_substrings: tuple[str, ...],
+) -> None:
+    for rel, content in files.items():
+        write(tmp_path / rel, content)
+    monkeypatch.chdir(tmp_path)
+
+    code = check_alembic_migrations.main([])
+    out = capsys.readouterr().out
+
+    assert code == expected_code
+    for expected in expected_substrings:
+        assert expected in out
+
+
+def test_alembic_skips_when_no_migrations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write(tmp_path / "src" / "app.py", "x = 1\n")
+    monkeypatch.chdir(tmp_path)
+
+    assert check_alembic_migrations.main([]) == 0
+
+    pack = config.load_pack(config.REPO_ROOT, "python")
+    gate = next(g for g in pack.gates if g.name == "py-alembic")
+    ran: list[str] = []
+
+    def fake_runner(cmd: Sequence[str], _timeout: int) -> verify.RunResult:
+        ran.append(" ".join(cmd))
+        return verify.RunResult(0, "")
+
+    ok, report = verify.run_gates((gate,), fake_runner, root=tmp_path)
+
+    assert ok
+    assert ran == []
+    assert "SKIPPED: py-alembic" in report
+
+
+def test_alembic_ignores_init_prunes_dirs_and_supports_annassign(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(tmp_path / "migrations" / "versions" / "__init__.py", "# package marker\n")
+    write(tmp_path / ".venv" / "migrations" / "versions" / "bad.py", "revision = 'x' * 40\n")
+    write(
+        tmp_path / "services" / "api" / "migrations" / "versions" / "001.py",
+        'revision: str = "r1"\ndown_revision: str | None = None\n',
+    )
+    write(
+        tmp_path / "services" / "api" / "migrations" / "versions" / "002.py",
+        'revision: str = "r2"\ndown_revision: list[str] = ["r1"]\n',
+    )
+    monkeypatch.chdir(tmp_path)
+
+    assert check_alembic_migrations.main([]) == 0
+
+
+def test_alembic_syntax_error_and_missing_path_exit_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(tmp_path / "migrations" / "versions" / "001.py", "def broken(:\n")
+    monkeypatch.chdir(tmp_path)
+
+    code = check_alembic_migrations.main([])
+    out = capsys.readouterr().out
+
+    assert code == 2
+    assert "SyntaxError" in out
+    assert check_alembic_migrations.main(["does/not/exist"]) == 2
+
+
+def test_alembic_recursion_error_exits_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(
+        tmp_path / "migrations" / "versions" / "001.py",
+        'revision = "r1"\ndown_revision = None\n',
+    )
+    monkeypatch.chdir(tmp_path)
+    real_parse = check_alembic_migrations.ast.parse
+
+    def _boom(
+        source: str | bytes, filename: str | bytes = "<unknown>", mode: str = "exec"
+    ) -> object:
+        if isinstance(filename, str) and filename.endswith("001.py"):
+            raise RecursionError("maximum recursion depth exceeded")
+        return real_parse(source, filename=filename, mode=mode)
+
+    monkeypatch.setattr(check_alembic_migrations.ast, "parse", _boom)
+
+    code = check_alembic_migrations.main([])
+    out = capsys.readouterr().out
+
+    assert code == 2
+    assert "RecursionError" in out
+
+
+def test_alembic_explicit_paths_and_missing_revision(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(tmp_path / "migrations" / "versions" / "001.py", "down_revision = None\n")
+
+    code = check_alembic_migrations.main([str(tmp_path / "migrations" / "versions")])
+    out = capsys.readouterr().out
+
+    assert code == 1
+    assert "001.py:1" in out

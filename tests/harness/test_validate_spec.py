@@ -709,3 +709,152 @@ def test_runtime_imports_only_the_standard_library() -> None:
 def test_repository_specs_are_valid(capsys: pytest.CaptureFixture[str]) -> None:
     assert validate_spec.main(["--all"], root=REPO_ROOT) == 0
     assert "SPECS VALID" in capsys.readouterr().out
+
+
+def _create_spec_files(spec: Path, tasks_text: str, progress_text: str | None = None) -> Path:
+    spec.mkdir(parents=True, exist_ok=True)
+    (spec / "requirements.md").write_text(
+        make_requirements("O sistema DEVE registrar o marcador."), encoding="utf-8"
+    )
+    (spec / "design.md").write_text(
+        "# Design\n\n## Segurança\n\n| Ameaça | Controle |\n", encoding="utf-8"
+    )
+    (spec / "tasks.md").write_text(tasks_text, encoding="utf-8")
+    if progress_text is not None:
+        (spec / "progress.md").write_text(progress_text, encoding="utf-8")
+    return spec
+
+
+@pytest.mark.parametrize(
+    "progress_text",
+    [
+        "# Progresso\n\n- **Revisão:** VEREDITO: PASS\n",
+        "# Progresso\n\n- [x] Gate 4: `verify.py` completo verde + `VEREDITO: PASS`\n",
+        "# Progresso\n\nVEREDITO: PASS\n",
+        "# Progresso\n\n**VEREDITO: PASS**\n",
+        "# Progresso\n\n## Revisão: VEREDITO: PASS\n",
+    ],
+    ids=["concluido-bullet", "checked-gate4", "standalone", "bold-standalone", "heading"],
+)
+def test_completed_spec_with_veredito_pass_is_valid(
+    progress_text: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = make_repo(tmp_path / "repo")
+    _create_spec_files(
+        root / "specs" / "done-feature",
+        "- [x] 1. Mandatory task\n- [ ]* 2. Optional task\n",
+        progress_text,
+    )
+
+    code = validate_spec.main(["--all"], root=root)
+
+    assert code == 0
+    assert capsys.readouterr().out.splitlines() == ["SPEC VALID: specs/done-feature"]
+
+
+@pytest.mark.parametrize(
+    ("progress_text", "expected_problem"),
+    [
+        (
+            None,
+            "specs/done-feature/progress.md: missing file; completed spec requires "
+            "VEREDITO: PASS from independent review",
+        ),
+        (
+            "# Progresso\n\n- Gate 4 pendente\n",
+            "specs/done-feature/progress.md: missing 'VEREDITO: PASS' marker for completed spec",
+        ),
+        (
+            "# Progresso\n\n```markdown\nVEREDITO: PASS\n```\n",
+            "specs/done-feature/progress.md: missing 'VEREDITO: PASS' marker for completed spec",
+        ),
+        (
+            "# Progresso\n\n- [ ] Gate 4 (`Implement`): `verify.py` completo verde + "
+            "`VEREDITO: PASS` (`code-reviewer`)\n",
+            "specs/done-feature/progress.md: missing 'VEREDITO: PASS' marker for completed spec",
+        ),
+        (
+            "# Progresso\n\n- **Próximo passo:** executar revisão e obter VEREDITO: PASS\n",
+            "specs/done-feature/progress.md: missing 'VEREDITO: PASS' marker for completed spec",
+        ),
+        (
+            "# Progresso\n\nNext step: get VEREDITO: PASS from reviewer.\n",
+            "specs/done-feature/progress.md: missing 'VEREDITO: PASS' marker for completed spec",
+        ),
+        (
+            "# Progresso\n\n<!-- VEREDITO: PASS -->\n",
+            "specs/done-feature/progress.md: missing 'VEREDITO: PASS' marker for completed spec",
+        ),
+        (
+            "# Progresso\n\n<!--\nVEREDITO: PASS\n-->\n",
+            "specs/done-feature/progress.md: missing 'VEREDITO: PASS' marker for completed spec",
+        ),
+        (
+            "# Progresso\n\nVEREDITO: FAIL (precisa de VEREDITO: PASS para fechar)\n",
+            "specs/done-feature/progress.md: missing 'VEREDITO: PASS' marker for completed spec",
+        ),
+        (
+            "# Progresso\n\nAinda não temos VEREDITO: PASS da revisão.\n",
+            "specs/done-feature/progress.md: missing 'VEREDITO: PASS' marker for completed spec",
+        ),
+        (
+            "# Progresso\n\nAguardando `VEREDITO: PASS`.\n",
+            "specs/done-feature/progress.md: missing 'VEREDITO: PASS' marker for completed spec",
+        ),
+    ],
+    ids=[
+        "missing-progress",
+        "missing-marker",
+        "fenced-marker",
+        "unchecked-checklist",
+        "next-step-ptbr",
+        "next-step-en",
+        "html-comment-inline",
+        "html-comment-multiline",
+        "fail-with-pass-mention",
+        "negative-prose",
+        "awaiting-pass",
+    ],
+)
+def test_completed_spec_without_review_is_invalid(
+    progress_text: str | None,
+    expected_problem: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = make_repo(tmp_path / "repo")
+    _create_spec_files(root / "specs" / "done-feature", "- [x] 1. Mandatory task\n", progress_text)
+
+    code = validate_spec.main(["--all"], root=root)
+
+    assert code == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "SPEC INVALID: specs/done-feature (1 problem(s))",
+        f"  {expected_problem}",
+        *HINT_LINES,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("spec_name", "tasks_text"),
+    [
+        ("in-progress-feature", "- [x] 1. Done\n- [ ] 2. Pending\n"),
+        ("api-contracts-and-multi-repo-harness", "- [x] 1. Legacy done\n"),
+        ("git-guard-history-and-msys-paths", "- [x] 1. Legacy done\n"),
+        ("optional-worktree", "- [x] 1. Legacy done\n"),
+        ("public-release-sanitization", "- [x] 1. Legacy done\n"),
+    ],
+)
+def test_in_progress_and_legacy_specs_exempt(
+    spec_name: str,
+    tasks_text: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = make_repo(tmp_path / "repo")
+    _create_spec_files(root / "specs" / spec_name, tasks_text)
+
+    code = validate_spec.main(["--all"], root=root)
+
+    assert code == 0
+    assert capsys.readouterr().out.splitlines() == [f"SPEC VALID: specs/{spec_name}"]

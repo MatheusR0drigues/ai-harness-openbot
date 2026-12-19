@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -411,7 +412,7 @@ _SENSITIVE_TF_FILES = (
     "out.tfplan",
     "infra/tfplan",
     "tfplan",
-    "plan.json",
+    "infra/plan.json",
 )
 
 
@@ -611,7 +612,7 @@ def test_guard_blocks_combined_short_flags_and_exec(
         "cat plan.tfpla?",
         "cat tfpla[n]",
         "strings tfplan",
-        "echo x > plan.json",
+        "echo x > infra/plan.json",
         "echo x > plan.tfplan",
         "rm prod.tfvars",
         "rm terraform.tfstate",
@@ -743,3 +744,416 @@ def test_sanity_ignores_nested_git_worktrees_and_repos(tmp_path: Path) -> None:
     )
 
     assert sanity.scan_root(tmp_path) == []
+
+
+def _tool_payload(dialect: str, tool_kind: str, value: str) -> str:
+    if tool_kind == "shell":
+        return (
+            _antigravity_payload("run_command", CommandLine=value)
+            if dialect == "antigravity"
+            else _claude_payload("Bash", command=value)
+        )
+    if tool_kind == "read":
+        return (
+            _antigravity_payload("read_file", AbsolutePath=value)
+            if dialect == "antigravity"
+            else _claude_payload("Read", file_path=value)
+        )
+    return (
+        _antigravity_payload("write_file", TargetFile=value)
+        if dialect == "antigravity"
+        else _claude_payload("Write", file_path=value)
+    )
+
+
+@pytest.mark.parametrize("dialect", ["antigravity", "claude"])
+def test_guard_blocks_plan_json_in_terraform_context(
+    dialect: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    clean_dir = tmp_path / "clean"
+    clean_dir.mkdir()
+    monkeypatch.chdir(clean_dir)
+
+    context_paths = (
+        "infra/plan.json",
+        "terraform/plan.json",
+        "tofu/plan.json",
+        ".terraform/plan.json",
+    )
+    for path in context_paths:
+        for kind in ("read", "write"):
+            reason = _assert_deny_output(
+                _run_guard(_tool_payload(dialect, kind, path), capsys), dialect
+            )
+            assert "BLOCKED" in reason
+        reason = _assert_deny_output(
+            _run_guard(_tool_payload(dialect, "shell", f"cat {path}"), capsys), dialect
+        )
+        assert "BLOCKED" in reason
+
+    for cmd in (
+        "terraform plan && cat plan.json",
+        "tofu validate && cat plan.json",
+        "echo x > plan.json && terraform plan",
+    ):
+        reason = _assert_deny_output(
+            _run_guard(_tool_payload(dialect, "shell", cmd), capsys), dialect
+        )
+        assert "BLOCKED" in reason
+
+    for idx, marker in enumerate(("main.tf", "main.tofu", ".terraform")):
+        marker_dir = tmp_path / f"tf_ctx_{idx}"
+        marker_dir.mkdir()
+        if marker == ".terraform":
+            (marker_dir / marker).mkdir()
+        else:
+            (marker_dir / marker).write_text("", encoding="utf-8")
+        monkeypatch.chdir(marker_dir)
+        for kind in ("read", "write"):
+            reason = _assert_deny_output(
+                _run_guard(_tool_payload(dialect, kind, "plan.json"), capsys), dialect
+            )
+            assert "BLOCKED" in reason
+        for cmd in ("cat plan.json", "echo x > plan.json"):
+            reason = _assert_deny_output(
+                _run_guard(_tool_payload(dialect, "shell", cmd), capsys), dialect
+            )
+            assert "BLOCKED" in reason
+
+
+@pytest.mark.parametrize("dialect", ["antigravity", "claude"])
+def test_guard_allows_plan_json_outside_terraform_context(
+    dialect: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    clean_dir = tmp_path / "clean"
+    clean_dir.mkdir()
+    monkeypatch.chdir(clean_dir)
+
+    allowed_paths = (
+        "specs/minha-feature/plan.json",
+        ".system_generated/swarm/plan.json",
+        "plan.json",
+    )
+    for path in allowed_paths:
+        for kind in ("read", "write"):
+            assert _run_guard(_tool_payload(dialect, kind, path), capsys) == ""
+        assert _run_guard(_tool_payload(dialect, "shell", f"cat {path}"), capsys) == ""
+    assert _run_guard(_tool_payload(dialect, "shell", "echo x > plan.json"), capsys) == ""
+
+
+@pytest.mark.parametrize("dialect", ["antigravity", "claude"])
+def test_guard_keeps_unconditional_blocks(
+    dialect: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    clean_dir = tmp_path / "clean"
+    clean_dir.mkdir()
+    monkeypatch.chdir(clean_dir)
+
+    blocked_paths = (
+        "specs/terraform.tfstate",
+        "specs/terraform.tfstate.backup",
+        "specs/prod.tfvars",
+        "specs/prod.tfvars.json",
+        "specs/tfplan",
+        "specs/out.tfplan",
+    )
+    for path in blocked_paths:
+        for kind in ("read", "write"):
+            reason = _assert_deny_output(
+                _run_guard(_tool_payload(dialect, kind, path), capsys), dialect
+            )
+            assert "BLOCKED" in reason
+        reason = _assert_deny_output(
+            _run_guard(_tool_payload(dialect, "shell", f"cat {path}"), capsys), dialect
+        )
+        assert "BLOCKED" in reason
+
+    for allowed in ("infra/terraform.tfvars.example", "terraform.tfvars.example"):
+        for kind in ("read", "write"):
+            assert _run_guard(_tool_payload(dialect, kind, allowed), capsys) == ""
+        assert _run_guard(_tool_payload(dialect, "shell", f"cat {allowed}"), capsys) == ""
+
+
+@pytest.mark.parametrize("dialect", ["antigravity", "claude"])
+def test_guard_plan_json_traversal_symlink_and_glob(
+    dialect: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace = tmp_path / "ws"
+    (workspace / "infra").mkdir(parents=True)
+    (workspace / "specs" / "minha-feature").mkdir(parents=True)
+    monkeypatch.chdir(workspace)
+
+    deny_cases = (
+        "specs/../infra/plan.json",
+        "infra/plan.json.",
+        "infra/plan.jso?",
+        "infra/pla*.json",
+    )
+    for path in deny_cases:
+        for kind in ("read", "write"):
+            reason = _assert_deny_output(
+                _run_guard(_tool_payload(dialect, kind, path), capsys), dialect
+            )
+            assert "BLOCKED" in reason
+        reason = _assert_deny_output(
+            _run_guard(_tool_payload(dialect, "shell", f"cat {path}"), capsys), dialect
+        )
+        assert "BLOCKED" in reason
+
+    allow_cases = (
+        "infra/../specs/minha-feature/plan.json",
+        "specs/minha-feature/plan.json.",
+        "specs/minha-feature/plan.jso?",
+        "specs/minha-feature/pla*.json",
+    )
+    for path in allow_cases:
+        for kind in ("read", "write"):
+            assert _run_guard(_tool_payload(dialect, kind, path), capsys) == ""
+        assert _run_guard(_tool_payload(dialect, "shell", f"cat {path}"), capsys) == ""
+
+    infra_target = workspace / "infra" / "plan.json"
+    infra_target.write_text("{}", encoding="utf-8")
+    symlink_dir = workspace / "specs" / "swarm"
+    symlink_dir.mkdir(parents=True)
+    link_path = symlink_dir / "plan.json"
+    orig_realpath = os.path.realpath
+
+    try:
+        link_path.symlink_to(infra_target)
+    except (OSError, NotImplementedError):
+        link_path.write_text("{}", encoding="utf-8")
+
+        def fake_realpath_symlink(path: str | os.PathLike[str], *, strict: bool = False) -> str:
+            if Path(os.fspath(path)) == link_path:
+                return str(infra_target)
+            return orig_realpath(os.fspath(path), strict=strict)
+
+        monkeypatch.setattr(os.path, "realpath", fake_realpath_symlink)
+
+    for kind in ("read", "write"):
+        reason = _assert_deny_output(
+            _run_guard(_tool_payload(dialect, kind, "specs/swarm/plan.json"), capsys), dialect
+        )
+        assert "BLOCKED" in reason
+    reason = _assert_deny_output(
+        _run_guard(_tool_payload(dialect, "shell", "cat specs/swarm/plan.json"), capsys), dialect
+    )
+    assert "BLOCKED" in reason
+
+    err_dir = workspace / "specs" / "err_dir"
+    err_dir.mkdir(parents=True)
+    err_plan = err_dir / "plan.json"
+    err_plan.write_text("{}", encoding="utf-8")
+
+    def fake_realpath_oserror(path: str | os.PathLike[str], *, strict: bool = False) -> str:
+        if Path(os.fspath(path)) == err_plan:
+            raise OSError("simulated realpath failure")
+        return orig_realpath(os.fspath(path), strict=strict)
+
+    monkeypatch.setattr(os.path, "realpath", fake_realpath_oserror)
+    reason = _assert_deny_output(
+        _run_guard(_tool_payload(dialect, "read", "specs/err_dir/plan.json"), capsys), dialect
+    )
+    assert "BLOCKED" in reason
+    reason = _assert_deny_output(
+        _run_guard(_tool_payload(dialect, "shell", "cat specs/err_dir/plan.json"), capsys), dialect
+    )
+    assert "BLOCKED" in reason
+
+
+@pytest.mark.parametrize("dialect", ["antigravity", "claude"])
+def test_guard_propagates_effective_cwd_and_unparseable_plan_json(
+    dialect: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    clean_dir = tmp_path / "clean"
+    (clean_dir / "specs" / "minha-feature").mkdir(parents=True)
+    monkeypatch.chdir(clean_dir)
+
+    deny_cmds = (
+        "cd infra && cat plan.json",
+        "cd terraform; type plan.json",
+        "pushd infra; Get-Content plan.json",
+        "Set-Location infra; Get-Content plan.json",
+        "sl infra; Get-Content plan.json",
+        "chdir infra && type plan.json",
+        "env -C infra cat plan.json",
+        "env -Cinfra cat plan.json",
+        "env --chdir=infra cat plan.json",
+        "cd $dir && cat plan.json",
+        "cd %DIR% && type plan.json",
+        "cd $(pwd) && cat plan.json",
+        "pushd $dir; Get-Content plan.json",
+        "Set-Location $dir; Get-Content plan.json",
+        "env -C $dir cat plan.json",
+        'cd infra && cat "plan.json',
+        'cd infra;cat "plan.json;" "unterminated',
+        'pushd $dir && cat "plan.json',
+        'Set-Location $d; Get-Content "plan.json',
+    )
+    for cmd in deny_cmds:
+        reason = _assert_deny_output(
+            _run_guard(_tool_payload(dialect, "shell", cmd), capsys), dialect
+        )
+        assert "BLOCKED" in reason, cmd
+
+    allow_cmds = (
+        "cd infra && ls",
+        "env -C infra ls",
+        "env -Cspecs cat plan.json",
+        "cd specs/minha-feature && cat plan.json",
+    )
+    for cmd in allow_cmds:
+        assert _run_guard(_tool_payload(dialect, "shell", cmd), capsys) == "", cmd
+
+
+@pytest.mark.parametrize("dialect", ["antigravity", "claude"])
+def test_guard_handles_git_ref_prefix_and_windows_drive_letter(
+    dialect: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    clean_dir = tmp_path / "clean"
+    clean_dir.mkdir()
+    monkeypatch.chdir(clean_dir)
+
+    for cmd in (
+        "git show HEAD:infra/plan.json",
+        "git show origin/main:infra/plan.json",
+        "git show abc123:infra/plan.json",
+        "git show HEAD:terraform/plan.json",
+        "git cat-file -p HEAD:infra/plan.json",
+    ):
+        reason = _assert_deny_output(
+            _run_guard(_tool_payload(dialect, "shell", cmd), capsys), dialect
+        )
+        assert "BLOCKED" in reason, cmd
+
+    assert (
+        _run_guard(_tool_payload(dialect, "shell", "git show HEAD:specs/feature/plan.json"), capsys)
+        == ""
+    )
+
+    for kind in ("read", "write"):
+        reason = _assert_deny_output(
+            _run_guard(_tool_payload(dialect, kind, r"C:\repo\infra\plan.json"), capsys), dialect
+        )
+        assert "BLOCKED" in reason
+        assert (
+            _run_guard(_tool_payload(dialect, kind, r"C:\repo\specs\feature\plan.json"), capsys)
+            == ""
+        )
+
+
+@pytest.mark.parametrize("dialect", ["antigravity", "claude"])
+def test_guard_checks_cwd_segments_for_relative_plan_json(
+    dialect: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    infra_dir = tmp_path / "repo" / "infra"
+    infra_dir.mkdir(parents=True)
+    specs_dir = tmp_path / "repo" / "specs" / "minha-feature"
+    specs_dir.mkdir(parents=True)
+    monkeypatch.chdir(infra_dir)
+
+    guard = _load_guard()
+    assert guard._is_terraform_context_path("out/plan.json", cwd=Path("/repo/infra")) is True
+
+    for kind in ("read", "write"):
+        reason = _assert_deny_output(
+            _run_guard(_tool_payload(dialect, kind, "out/plan.json"), capsys), dialect
+        )
+        assert "BLOCKED" in reason
+    reason = _assert_deny_output(
+        _run_guard(_tool_payload(dialect, "shell", "cat out/plan.json"), capsys), dialect
+    )
+    assert "BLOCKED" in reason
+
+    for cmd in (
+        "pushd /tmp; popd; cat plan.json",
+        "popd; cat plan.json",
+    ):
+        reason = _assert_deny_output(
+            _run_guard(_tool_payload(dialect, "shell", cmd), capsys), dialect
+        )
+        assert "BLOCKED" in reason, cmd
+
+    assert (
+        _run_guard(
+            _tool_payload(dialect, "shell", "pushd ../specs/minha-feature; cat plan.json"),
+            capsys,
+        )
+        == ""
+    )
+    assert (
+        _run_guard(_tool_payload(dialect, "read", "../specs/minha-feature/plan.json"), capsys) == ""
+    )
+    assert (
+        _run_guard(_tool_payload(dialect, "shell", "cat ../specs/minha-feature/plan.json"), capsys)
+        == ""
+    )
+    assert (
+        _run_guard(_tool_payload(dialect, "shell", "git show HEAD:specs/feature/plan.json"), capsys)
+        == ""
+    )
+
+
+@pytest.mark.parametrize("dialect", ["antigravity", "claude"])
+def test_guard_plan_json_trailing_slash_globs_and_subshell_tf(
+    dialect: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    clean_dir = tmp_path / "clean"
+    (clean_dir / "infra").mkdir(parents=True)
+    (clean_dir / "specs").mkdir(parents=True)
+    monkeypatch.chdir(clean_dir)
+
+    for cmd in (
+        "cat infra/plan.json/",
+        "cat inf*/plan.json",
+        "cat ter*/plan.json",
+        "cat tof*/plan.json",
+        "cat infra/p*.json",
+        "cat infra/p*an.json",
+        "cat infra/*.json",
+        "echo $(terraform version); cat plan.json",
+        "echo $(echo $(terraform version)); cat plan.json",
+    ):
+        reason = _assert_deny_output(
+            _run_guard(_tool_payload(dialect, "shell", cmd), capsys), dialect
+        )
+        assert "BLOCKED" in reason, cmd
+
+    for path in ("infra/plan.json/", "inf*/plan.json", "infra/p*.json", "infra/p*an.json"):
+        for kind in ("read", "write"):
+            reason = _assert_deny_output(
+                _run_guard(_tool_payload(dialect, kind, path), capsys), dialect
+            )
+            assert "BLOCKED" in reason, (kind, path)
+
+    for cmd in (
+        "cat *.json",
+        "cat specs/p*.json",
+        "cat infra/config.json",
+        "echo $(echo ok); cat plan.json",
+    ):
+        assert _run_guard(_tool_payload(dialect, "shell", cmd), capsys) == "", cmd
