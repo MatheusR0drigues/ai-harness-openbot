@@ -59,7 +59,7 @@ Em sistemas Unix onde `python` apontar para Python 2 ou não existir, utilize `p
 
 1. **Tier 0 (Micro — 1–2 arquivos triviais):** edição direta + `python scripts/harness/verify.py --fast` + inspeção do diff.
 2. **Tier 1 (Fast-Track — até 3–5 arquivos sem contrato/segurança):** plano curto inline (`spec-fast-track`, sem criar pasta de spec), delegação em `flash` (escala para `inherit` após 1 falha de gate), `python scripts/harness/verify.py --fast` e `git diff --stat`.
-3. **Tier 2 (`spec-driven` completo):** feature, contrato, segurança ou `>5` arquivos seguem `specs/<feature>/`, orquestração em ondas via `run_workflow` (`/data/OpenBot/Shared/ai-harness-openbot/workflows/spec_dag_runner.py`), `python scripts/harness/verify.py`, `git diff --stat` e revisão independente (`code-reviewer` + `security-auditor`).
+3. **Tier 2 (`spec-driven` completo):** feature, contrato, segurança ou `>5` arquivos exigem novo tópico dedicado via `openbot.start_task` (mantendo o `Main chat` limpo na `main`), `specs/<feature>/`, orquestração em ondas via `run_workflow` (`/data/OpenBot/Shared/ai-harness-openbot/workflows/spec_dag_runner.py`), `python scripts/harness/verify.py`, `git diff --stat` e revisão independente (`code-reviewer` + `security-auditor`).
 4. **Bug:** skill `fix-bug`; o teste de regressão automatizado é escrito antes da correção e precisa reproduzir a falha; o bug não trivial vira entrada no Registro de erros.
 
 ## Critério de Pronto

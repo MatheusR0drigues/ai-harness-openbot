@@ -51,9 +51,9 @@ Modo **hookless / CI-first**: `1 Gerente por repositório`, sem hooks locais; a 
 
 ## Fluxo de Trabalho
 
-1. **Tier 0 (Micro):** 1–2 arquivos triviais -> edição direta + `verify.py --fast`.
-2. **Tier 1 (Fast-Track):** até 3–5 arquivos sem contrato/segurança -> `spec-fast-track` inline (`start_task` em `git worktree`, `verify.py --fast`, `git diff --stat`).
-3. **Tier 2 (`spec-driven`):** feature, contrato, segurança ou `>5` arquivos -> `specs/<feature>/`, execução em ondas via `run_workflow` (`workflows/spec_dag_runner.py`), `verify.py` completo e revisão independente (`code-reviewer` + `security-auditor`).
+1. **Tier 0 (Micro):** 1–2 arquivos triviais, consultas e `git pull --ff-only` -> no `Main chat` (`verify.py --fast` quando houver edição).
+2. **Tier 1 (Fast-Track):** até 3–5 arquivos sem contrato/segurança -> `spec-fast-track` inline (recomendado abrir via `openbot.start_task` em `git worktree` dedicada ou múltiplas rodadas; `verify.py --fast`, `git diff --stat`).
+3. **Tier 2 (`spec-driven`):** feature, contrato, segurança ou `>5` arquivos -> obrigatório abrir 1 tópico por spec via `openbot.start_task` (máximo 1 tópico editando código por repositório por vez), `specs/<feature>/`, ondas via `run_workflow` (`workflows/spec_dag_runner.py`), `verify.py` completo e revisão independente (`code-reviewer` + `security-auditor`).
 4. **Bug:** skill `fix-bug` com teste de regressão que falha antes da correção.
 
 ## Critério de Pronto
