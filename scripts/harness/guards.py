@@ -2670,10 +2670,10 @@ def _is_light_claude(raw_model: str, tokens: set[str]) -> bool:
 
 
 def _is_light_antigravity(raw_model: str, tokens: set[str]) -> bool:
-    if not raw_model or _is_heavy_model(raw_model, tokens):
-        return False
     cleaned = raw_model.strip().lower()
-    return cleaned in _LIGHT_ANTIGRAVITY_MODELS or "flash" in tokens
+    if not cleaned or _is_heavy_model(raw_model, tokens) or (tokens & _HEAVY_SWARM_TOKENS):
+        return False
+    return cleaned in _LIGHT_ANTIGRAVITY_MODELS or "flash" in tokens or "helium" in tokens
 
 
 def _is_light_swarm_model(raw_model: str, tokens: set[str]) -> bool:
@@ -2741,20 +2741,23 @@ def subagent_routing(event: Event, config_path: Path | None = None) -> str | Non
             if not _is_light_antigravity(raw_model, tokens):
                 return (
                     f"native subagent `{event.subagent_type}` needs an explicit light model "
-                    "(flash or flash_lite); or use the implementer / researcher subagents."
+                    "(flash, flash_lite, or gemini-helium-low/medium/high); "
+                    "or use the implementer / researcher subagents."
                 )
             return None
         if stype == "researcher":
             if not _is_light_antigravity(raw_model, tokens):
                 return (
-                    "subagent `researcher` requires an explicit light model (flash or flash_lite)."
+                    "subagent `researcher` requires an explicit light model "
+                    "(flash, flash_lite, or gemini-helium-low/medium/high)."
                 )
             return None
         if stype == "implementer":
             if not (_is_light_antigravity(raw_model, tokens) or raw_model.lower() == "inherit"):
                 return (
                     "subagent `implementer` requires an explicit model "
-                    "(flash, flash_lite, or inherit for tier escalation)."
+                    "(flash, flash_lite, gemini-helium-low/medium/high, "
+                    "or inherit for tier escalation)."
                 )
             return None
         return None
