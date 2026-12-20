@@ -1,6 +1,6 @@
 # ai-harness
 
-Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.11.0** (licença [MIT](LICENSE)).
+Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.12.0** (licença [MIT](LICENSE)).
 
 O `ai-harness` transforma qualquer repositório em um ambiente seguro e verificável para agentes: regras universais em PT-BR, skills de workflow, subagentes nativos, hooks de ciclo de vida, guardas de segurança em tempo real e gates determinísticos. A partir da v0.4.0, tudo isso é projetado **dentro do próprio repositório** por um único comando (`cli.py init`), sem depender de instalação global ([ADR-0038](docs/adr/0038-standalone-kit-and-opensource-packaging.md)).
 
@@ -8,6 +8,11 @@ O `ai-harness` transforma qualquer repositório em um ambiente seguro e verific�
 > Em runtime, todos os scripts do harness (`scripts/harness/`, `plugin/scripts/` e `harness/packs/`) dependem apenas da biblioteca padrão do Python (`>= 3.11`, `[project] dependencies = []`). Ferramentas como `pytest`, `ruff` e `pyright` são usadas apenas no desenvolvimento do próprio `ai-harness` via `uv`.
 
 ---
+
+## O que mudou na v0.12.0
+
+- **Sincronização determinística entre sessões (`synced-spec-handoff`, [ADR-0054](docs/adr/0054-synced-spec-handoff-and-session-ledger.md)):** adiciona o utilitário `stdlib-only` [plugin/scripts/spec_sync.py](plugin/scripts/spec_sync.py) com Sync Ledger JSON local fora do Git, watcher zero-token compatível com `modo hookless`, validação criptográfica em disco (`parity` -> `PARITY VALID`), despacho loopback com política anti-SSRF, fallback `resume-hint` e fechamento coordenado de PRs com cross-reference mútua.
+- **Enriquecimento cirúrgico e paridade nos exportadores:** atualiza `spec-driven`, `cross-repo-handoff` e `git-worktree-flow` preservando exatamente 44 skills e o Core Bundle, com adaptação estrutural via `_must_replace` nos exportadores Claude Code e OpenBot e zero vazamentos entre plataformas.
 
 ## O que mudou na v0.11.0
 
@@ -26,7 +31,7 @@ O `ai-harness` transforma qualquer repositório em um ambiente seguro e verific�
 
 ## O que mudou na v0.8.0
 
-- **Gate fail-safe `fullyIdle` no hook `Stop` ([ADR-0050](docs/adr/0050-stop-hook-fully-idle-gate.md)):** evita disparar `verify --fast` enquanto o agente aguarda *background tasks* ou subagentes (`fullyIdle: false`), preservando `mutated-<sid>.flag` e `stop-<sid>.count` até o `Stop` final, além de paridade no exportador Claude Code e diretriz para `NotificationTimeoutSeconds` em comandos longos.
+- **Gate fail-safe `fullyIdle` no hook `Stop` ([ADR-0050](docs/adr/0050-stop-hook-fully-idle-gate.md)):** evita disparar `verify --fast` enquanto o agente aguarda *background tasks* ou subagentes (`modo hookless`), preservando `mutated-<sid>.flag` e `stop-<sid>.count` até o `Stop` final, além de paridade no exportador Claude Code e diretriz para `NotificationTimeoutSeconds` em comandos longos.
 
 ## O que mudou na v0.7.0
 

@@ -78,6 +78,15 @@ Você atua como coordenador: delega aos subagentes passando sempre o **caminho a
 - Após a última tarefa: `python scripts/harness/verify.py` completo, `git diff --stat` relido e skill `review` com o `code-reviewer` em contexto novo, mais `security-auditor` se a mudança tocar autenticação, rede, entrada externa, segredos, permissões ou o harness.
 - **Gate 4:** `verify` completo verde, `VEREDITO: PASS` do revisor independente e pedido explícito de permissão ao usuário antes de abrir o PR.
 
+## Continuação em Ondas (`same-repo`) com Sync Ledger
+
+Quando uma spec longa for dividida em ondas (`wave` N -> `wave` N+1) em sessões isoladas no mesmo repositório/worktree, coordene o estado fora do Git usando `../../scripts/spec_sync.py` (`plugin/scripts/spec_sync.py`):
+
+1. **Inicializar e atualizar a onda N:** execute `python ../../scripts/spec_sync.py init --correlation-id <id> --mode same-repo --participant wave-<N> --role wave --repo <slug> --repo-path <abs> --branch <branch> --wave <N> --feature <feature>` e, ao concluir a onda com `verify` verde, registre `update --status WAVE_READY --verify-passed true` (ou `WAVE_DONE`).
+2. **Despachar a onda N+1:** execute `python ../../scripts/spec_sync.py dispatch --correlation-id <id> --target-repo <slug>` para gerar o payload estruturado de despacho (`--transport openbot`, ação `openbot.start_task`) da próxima onda.
+3. **Aguardar em background (zero tokens):** na sessão coordenadora, rode `python ../../scripts/spec_sync.py watch --correlation-id <id> --until WAVE_DONE --timeout 1800` em background com `NotificationTimeoutSeconds` explícito. No modo hookless OpenBot, execute o watcher com `--timeout` explícito (sem hook `Stop` local) e valide os gates via `verify.py` e `.github/workflows/harness-verify.yml`.
+4. **Validar paridade e retomada:** antes de avançar ou abrir PR, valide `python ../../scripts/spec_sync.py parity --correlation-id <id> --target-wave <N+1>` (`PARITY VALID`). Se a sessão coordenadora encerrar ou o watcher expirar, gere a instrução determinística de retomada com `python ../../scripts/spec_sync.py resume-hint --correlation-id <id>`.
+
 ## Memória de Progresso
 
 `specs/<feature>/progress.md` é a memória entre sessões (modelo em `resources/progress.md`). Registre estado e decisões, nunca logs. Atualize ao fim de cada fase e antes de compactar o contexto; ao retomar, leia-o primeiro, junto com a spec.

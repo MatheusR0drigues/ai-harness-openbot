@@ -1586,3 +1586,73 @@ def test_node_rule_documents_monorepo_harness_toml_override() -> None:
     assert node_rule.stat().st_size < 24_000
     text = node_rule.read_text(encoding="utf-8")
     assert missing_terms(text, ("harness.toml", "web/package.json")) == []
+
+
+def test_spec_driven_skill_documents_same_repo_waves_and_spec_sync() -> None:
+    """OpenBot export adapts spec-driven same-repo waves to hookless mode."""
+    text = (PLUGIN / "skills" / "spec-driven" / "SKILL.md").read_text(encoding="utf-8")
+    required = (
+        "same-repo",
+        "spec_sync.py",
+        "watch",
+        "--timeout",
+        "parity",
+        "resume-hint",
+        "openbot.start_task",
+        "MANAGER_MEMORY.md",
+    )
+    assert missing_terms(text, required) == [], "spec-driven/SKILL.md missing spec_sync terms"
+    assert "fullyIdle" not in text
+    assert ("Conversation" + "Service") not in text
+
+
+def test_progress_template_has_sync_fields_and_core_state_under_40_lines() -> None:
+    """Requisito 6.3: template progress.md inclui campos de sync com Core State <= 40 linhas."""
+    text = (PLUGIN / "skills" / "spec-driven" / "resources" / "progress.md").read_text(
+        encoding="utf-8"
+    )
+    section = markdown_section(text, "Core State (Estado Ativo)")
+    assert section, "progress.md missing `## Core State (Estado Ativo)`"
+    assert len(section.splitlines()) <= 40
+    assert missing_terms(section, ("Correlation ID", "Sync Mode", "Wave")) == []
+
+
+def test_cross_repo_handoff_documents_full_spec_sync_protocol() -> None:
+    """Requisitos 3.2, 5.1 e 6.4: cross-repo-handoff cobre o protocolo completo de spec_sync.py."""
+    text = (PLUGIN / "skills" / "cross-repo-handoff" / "SKILL.md").read_text(encoding="utf-8")
+    required = (
+        "spec_sync.py",
+        "init",
+        "update",
+        "dispatch",
+        "watch",
+        "parity",
+        "record-pr",
+        "pr-links",
+        "resume-hint",
+        ".sha256",
+        "LF",
+        "openbot.start_task",
+        "1 sessão",
+        "cross_ref_pending",
+        "--cross-ref-synced",
+        "pr_via_rest_api.py --request-approval",
+    )
+    assert missing_terms(text, required) == [], (
+        "cross-repo-handoff/SKILL.md missing spec_sync protocol terms"
+    )
+
+
+def test_git_worktree_flow_documents_coordinated_pr_closeout() -> None:
+    """Requisitos 5.1 e 6.5: git-worktree-flow documenta fechamento coordenado de PRs."""
+    text = (PLUGIN / "skills" / "git-worktree-flow" / "SKILL.md").read_text(encoding="utf-8")
+    required = (
+        "git rev-list --left-right --count origin/main...HEAD",
+        "pr_via_rest_api.py --request-approval",
+        "PARITY VALID",
+        "pr-links",
+        "record-pr",
+    )
+    assert missing_terms(text, required) == [], (
+        "git-worktree-flow/SKILL.md missing coordinated PR closeout terms"
+    )

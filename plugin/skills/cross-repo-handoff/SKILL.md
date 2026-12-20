@@ -34,3 +34,15 @@ Ao concluir uma alteração de contrato no produtor, gere `specs/<feature>/hando
 3. **Contract (Major v2):** remova campos obsoletos somente após todos os consumidores migrarem.
 
 Mantenha **1 sessão `implementer` ativa por repositório** (em worktree dedicada opcional `../wt-<repo>-<feature>`), preservando o cache de prefixo e os guardrails locais de cada repositório.
+
+## 4. Sincronização Determinística (Sync Ledger e Fechamento de PRs)
+
+Coordene sessões entre repositórios fora do Git com `../../scripts/spec_sync.py` (`plugin/scripts/spec_sync.py`), mantendo estritamente **1 sessão por repositório**:
+
+1. **Inicializar Ledger (`init`):** na sessão do produtor, registre `python ../../scripts/spec_sync.py init --correlation-id <id> --mode cross-repo --participant <prod> --role producer --repo <slug> --repo-path <abs> --branch <branch> --handoff-path <rel> --contract contracts/<arq>.schema.json=<sha256>`.
+2. **Atualizar estado (`update`):** ao passar os gates no produtor, registre `update --status PRODUCER_READY --verify-passed true --review-verdict PASS --remote-pushed true --behind-base-commits 0`. No consumidor, após validar os sidecars `.sha256` normalizados em LF em disco, registre `update --status CONSUMER_READY` com os mesmos flags de qualidade.
+3. **Despachar consumidor (`dispatch`):** gere o payload estruturado `openbot.start_task` (`--transport openbot`) para o consumidor executando `python ../../scripts/spec_sync.py dispatch --correlation-id <id> --target-repo <slug-consumidor>`.
+4. **Aguardar sem tokens (`watch`):** na sessão produtora, execute `python ../../scripts/spec_sync.py watch --correlation-id <id> --until CONSUMER_READY --timeout 1800` (ou `ALL_CONSUMERS_READY`) em background com `NotificationTimeoutSeconds` explícito (modo hookless OpenBot, com `--timeout` explícito).
+5. **Validar paridade em disco (`parity`):** antes de gerar links de PR, execute `python ../../scripts/spec_sync.py parity --correlation-id <id>` para recalcular em disco os digests `.sha256` normalizados em LF e confirmar gates e metadados Git (`PARITY VALID`).
+6. **Fechar PRs com cross-reference mútua (`pr-links` e `record-pr`):** cada sessão abre apenas o PR do seu próprio repositório após aprovação humana explícita via `pr_via_rest_api.py --request-approval`. Gere o bloco de vínculo com `pr-links` e registre cada PR aberto com `record-pr`. Ao registrar o 2º PR, o Ledger marca `cross_ref_pending` no 1º PR; após confirmação explícita do usuário para editar o corpo do 1º PR, confirme com `record-pr --cross-ref-synced`.
+7. **Fallback de closeout (`resume-hint`):** se a sessão produtora encerrar ou o `watch` atingir timeout, execute `python ../../scripts/spec_sync.py resume-hint --correlation-id <id>` para obter o plano determinístico de retomada.

@@ -45,9 +45,18 @@ Define o ciclo padrão para qualquer alteração de código ou documentação no
   ```
   Se o contador à esquerda (commits em `origin/main` ausentes em `HEAD`) for maior que `0`, integre `origin/main` na branch de feature (`git rebase origin/main` ou `git merge origin/main`) e reexecute `verify` antes de pedir abertura do PR.
 - No fim da demanda, após `verify` completo verde (e `review` / `security-auditor` com `VEREDITO: PASS` em Tier 2):
-  1. Em **OpenBot / Claude Code**, o hook `PreToolUse` (`pr_confirmation`) solicita confirmação interativa (`force_ask` / `ask`) ao tentar abrir o PR.
+  1. Em **OpenBot (modo hookless)**, não há hook local de confirmação: a trava de aprovação é sempre explícita via CLI (`pr_via_rest_api.py --request-approval`).
   2. Em **OpenBot (sem hooks)**, execute `pr_via_rest_api.py --request-approval`, registre `PR_PENDING_APPROVAL` via `workflows/spec_dag_runner.py mark-pr` e aguarde aprovação explícita no canal antes de executar com `--approved-by` e `--approval-ref`.
   3. Apresente sempre: resumo objetivo, lista de commits, saída real de `verify` e veredito da revisão.
+
+### Fechamento Coordenado de PRs Sincronizados
+
+Em entregas `cross-repo` ou em ondas `same-repo` coordenadas por `../../scripts/spec_sync.py`, mantenha estritamente `1` sessão por repositório:
+
+1. Confirme zero defasagem contra a base executando `git fetch origin; git rev-list --left-right --count origin/main...HEAD` e reexecute `verify` se houver rebase/merge.
+2. Execute `python ../../scripts/spec_sync.py parity --correlation-id <id>` e exija `PARITY VALID` antes de prosseguir.
+3. Gere o bloco de vínculo com `python ../../scripts/spec_sync.py pr-links --correlation-id <id> --participant <chave>` e peça aprovação explícita ao usuário via `pr_via_rest_api.py --request-approval`.
+4. Após abrir o PR aprovado, registre-o com `python ../../scripts/spec_sync.py record-pr --correlation-id <id> --participant <chave> --pr-number <N> --pr-url <URL> --head-sha <SHA>`. Caso o Ledger sinalize `cross_ref_pending` no PR irmão, atualize a descrição do PR irmão somente após confirmação explícita do usuário e finalize com `record-pr --cross-ref-synced`.
 
 ## 4. Limpeza Pós-Merge
 

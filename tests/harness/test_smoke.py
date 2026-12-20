@@ -23,7 +23,7 @@ RUNTIME = ROOT / "scripts" / "harness"
 PLUGIN = ROOT / "plugin"
 RUNTIME_MODULES = sorted(path.stem for path in RUNTIME.glob("*.py"))
 SHARED_SCRIPTS = ("check_secrets.py", "validate_spec.py")
-PLUGIN_HELPER_SCRIPTS = ("pr_via_rest_api.py",)
+PLUGIN_HELPER_SCRIPTS = ("pr_via_rest_api.py", "spec_sync.py")
 REMOVED_MODULES = (
     "sync_adapters.py",
     "distribute.py",
