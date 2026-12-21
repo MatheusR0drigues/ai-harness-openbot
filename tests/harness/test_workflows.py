@@ -1,11 +1,14 @@
 """Static security checks of the repository's GitHub Actions workflows (stdlib text checks).
 
-- only the declared `ci.yml`, `sync-claude.yml`, and `sync-openbot.yml` workflows exist
-  (ADR-0012, ADR-0017, ADR-0027);
-- every `uses:` is pinned to a full 40-hex commit SHA;
+- only the declared `ci.yml`, `sync-claude.yml`, `sync-mirrors.yml`, and `sync-openbot.yml`
+  workflows exist (ADR-0012, ADR-0017, ADR-0027, ADR-0055);
+- every external `uses:` is pinned to a full 40-hex commit SHA (local reusable workflows are
+  restricted to `./.github/workflows/<name>.yml`);
 - every workflow declares top-level read-only `permissions:`;
 - no `${{ ... }}` expression is interpolated inside a `run:` script;
-- checkout does not persist credentials and CI runs the locked dev tools and the full verify.
+- checkout does not persist credentials, `setup-uv` caches dependencies, CI avoids duplicating
+  `push` on `main`, and `sync-mirrors.yml` runs the canonical source gate exactly once before
+  calling each isolated reusable mirror workflow with explicit least-privilege secrets.
 """
 
 import re
@@ -17,7 +20,9 @@ import pytest
 ROOT = config.REPO_ROOT
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
 USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+)")
-PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
+PINNED = re.compile(
+    r"^(?:[\w.-]+/[\w./-]+@[0-9a-f]{40}|\./\.github/workflows/[A-Za-z0-9_-]+\.ya?ml)$"
+)
 RUN = re.compile(r"^(\s*)(?:-\s+)?run:\s*(.*)$")
 
 
@@ -78,9 +83,25 @@ def test_ci_checks_out_without_credentials_and_runs_the_full_verify() -> None:
     text = read(ROOT / ".github" / "workflows" / "ci.yml")
     scripts = run_scripts(text)
 
+    assert "push:" not in text
+    assert "pull_request:" in text
+    assert "workflow_dispatch:" in text
+    cron_match = re.search(r'(?m)^\s*-\s*cron:\s*"(\d+)\s+\d+\s+\*\s+\*\s+\d+"$', text)
+    assert cron_match is not None
+    assert int(cron_match.group(1)) not in (0, 15, 30, 45)
+    assert "concurrency:" in text
+    assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in text
     assert "persist-credentials: false" in text
+    assert "enable-cache: true" in text
     assert "uv sync --locked" in scripts
     assert "uv run python scripts/harness/verify.py" in scripts
+
+
+def test_pinned_regex_rejects_local_traversal_and_non_workflow_paths() -> None:
+    assert PINNED.match("./.github/workflows/sync-claude.yml")
+    assert not PINNED.match("./.github/workflows/../evil.yml")
+    assert not PINNED.match("./actions/local/action.yml")
+    assert not PINNED.match("actions/checkout@v4")
 
 
 def test_run_scripts_reads_inline_and_block_scalars() -> None:

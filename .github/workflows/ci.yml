@@ -2,12 +2,18 @@
 name: ci
 
 on:
-  push:
-    branches: [master, main]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    # Weekly safety-net run on Mondays at 06:17 UTC (03:17 BRT), odd minute to avoid top-of-hour spikes.
+    - cron: "17 6 * * 1"
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
@@ -20,6 +26,8 @@ jobs:
           persist-credentials: false
 
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          enable-cache: true
 
       - name: Install pinned harness dev tools
         run: uv sync --locked
