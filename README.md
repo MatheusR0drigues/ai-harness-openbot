@@ -1,6 +1,6 @@
 # ai-harness
 
-Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.12.0** (licença [MIT](LICENSE)).
+Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.12.1** (licença [MIT](LICENSE)).
 
 O `ai-harness` transforma qualquer repositório em um ambiente seguro e verificável para agentes: regras universais em PT-BR, skills de workflow, subagentes nativos, hooks de ciclo de vida, guardas de segurança em tempo real e gates determinísticos. A partir da v0.4.0, tudo isso é projetado **dentro do próprio repositório** por um único comando (`cli.py init`), sem depender de instalação global ([ADR-0038](docs/adr/0038-standalone-kit-and-opensource-packaging.md)).
 
@@ -8,6 +8,11 @@ O `ai-harness` transforma qualquer repositório em um ambiente seguro e verific�
 > Em runtime, todos os scripts do harness (`scripts/harness/`, `plugin/scripts/` e `harness/packs/`) dependem apenas da biblioteca padrão do Python (`>= 3.11`, `[project] dependencies = []`). Ferramentas como `pytest`, `ruff` e `pyright` são usadas apenas no desenvolvimento do próprio `ai-harness` via `uv`.
 
 ---
+
+## O que mudou na v0.12.1
+
+- **Motion Graphics nas skills de vídeo (`product-video-tutorial` e `changelog-patch-notes`):** incorpora núcleo de física M3E (*Spatial Springs* vs. *Effects Springs* `ζ = 1,0`, `transform-origin`, pico de SFX), motion graphics nativos HTML/CSS/SVG com fallback `PNG` estático, *stagger* de `4–6` frames, Bento Grids, Simplified UI (`SUI`), gráficos progressivos e SVG animado, mantendo exatamente `44` skills e `external_requirements` inalterado.
+- **Módulos programáticos isolados, ritmo, Kit Multi-Cut e QA:** define matriz opcional de módulos externos (`Remotion`, `HyperFrames`/`Revideo`, `Mermaid`, `Manim CE`) exclusivamente em segmentos `CFR` isolados ou `.otio` (proibido sobrepor `VFR`), ritmo visual, acabamento `16 bpc`, `J-cuts`/`L-cuts`, Kit Multi-Cut (`16:9`, `9:16`, GIF `480p`) e `Teste Mudo` no Estágio 2 de QA, cobertos por testes determinísticos em `tests/harness/test_product_video_skill.py`.
 
 ## O que mudou na v0.12.0
 

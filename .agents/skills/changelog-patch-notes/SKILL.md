@@ -40,4 +40,5 @@ Ao gerar Patch Notes para usuários finais a partir de `git diff <base>..HEAD` e
 
 ## 3. Composição com Vídeo Patch Note (Opcional)
 
-- Quando a entrega exigir vídeo curto de atualização (25–45 s), passe o manifesto factual (`3` entregas `user_facing` + rota da entrega demonstrável em UI) para a skill `product-video-tutorial` (**Modo B — Patch Note**), preservando a mesma separação de `held_back`.
+- Quando a entrega exigir vídeo curto de atualização (`25–45 s`), passe o manifesto factual (`3` entregas `user_facing` + rota da entrega demonstrável em UI) para a skill `product-video-tutorial` (**Modo B — Patch Note**), preservando a separação estrita de `held_back`.
+- Oriente a composição visual com vinhetas animadas nativas em **HTML/CSS/SVG** (sem novas dependências externas), cartões com *stagger* de `4–6` frames (`60–100 ms`) entre título e benefício e resumo em **Bento Grid** ou **Simplified UI (SUI)** destacando as no máximo `3` entregas `user_facing`.
