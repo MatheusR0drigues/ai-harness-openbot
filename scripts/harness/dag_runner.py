@@ -21,6 +21,7 @@ MAX_PARALLEL_WORKERS = 4
 VALID_VERDICTS = frozenset({"PASS", "FAIL", "BLOCKED"})
 
 _FENCE_RE = re.compile(r"^\s*(?P<fence>`{3,}|~{3,})")
+_HEADING_RE = re.compile(r"^#{1,6}(?:\s|$)")
 _TASK_RE = re.compile(
     r"^\s*[-*]\s*\[(?P<state>[ xX~-])\](?P<optional>\*)?\s+"
     r"(?P<id>\d+(?:\.\d+)*)\.?\s+(?P<title>.*)$"
@@ -29,6 +30,16 @@ _DEPENDS_RE = re.compile(
     r"^\s*(?:[-*]\s+)?_?(?:Depende[ _]de|Depends[ _]on)\s*:\s*(?P<ids>.*?)_?\s*$",
     re.IGNORECASE,
 )
+_EXECUTOR_RE = re.compile(
+    r"^\s*(?:[-*]\s+)?_?Executor\s*:\s*(?P<value>.*?)_?\s*$",
+    re.IGNORECASE,
+)
+_EXECUTOR_MAP = {
+    "humano": "human",
+    "human": "human",
+    "agente": "agent",
+    "agent": "agent",
+}
 _ID_RE = re.compile(r"\d+(?:\.\d+)*")
 
 
@@ -44,6 +55,7 @@ class DagTask:
     optional: bool
     depends_on: tuple[str, ...]
     is_leaf: bool
+    executor: str = "agent"
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,10 +80,10 @@ TaskExecutor = Callable[[str, str], tuple[str, str]]
 VerifyFn = Callable[[str], tuple[int, str]]
 
 
-def _iter_non_fenced_lines(text: str) -> list[str]:
-    lines: list[str] = []
+def _iter_non_fenced_lines(text: str) -> list[tuple[int, str]]:
+    lines: list[tuple[int, str]] = []
     fence: str | None = None
-    for raw_line in text.removeprefix("\ufeff").splitlines():
+    for line_no, raw_line in enumerate(text.removeprefix("\ufeff").splitlines(), start=1):
         stripped = raw_line.strip()
         if fence is not None:
             if stripped.startswith(fence) and stripped == fence[0] * len(stripped):
@@ -81,22 +93,24 @@ def _iter_non_fenced_lines(text: str) -> list[str]:
         if match is not None:
             fence = match.group("fence")
             continue
-        lines.append(raw_line)
+        lines.append((line_no, raw_line))
     return lines
 
 
 def parse_tasks(tasks_path: Path) -> list[DagTask]:
-    """Parse task checkboxes and `_Depende de:_` metadata outside fenced code blocks."""
+    """Parse task checkboxes, `_Depende de:_`, and `_Executor:_` outside fenced code blocks."""
     try:
         text = tasks_path.read_text(encoding="utf-8-sig")
     except OSError as exc:
         raise DagError(f"cannot read tasks file {tasks_path}: {exc}") from exc
 
     raw_tasks: list[tuple[str, str, bool, bool, list[str]]] = []
+    raw_executors: list[str] = []
     seen_ids: set[str] = set()
     current_deps: list[str] | None = None
+    current_idx: int | None = None
 
-    for line in _iter_non_fenced_lines(text):
+    for line_no, line in _iter_non_fenced_lines(text):
         task_match = _TASK_RE.match(line)
         if task_match is not None:
             task_id = task_match.group("id")
@@ -107,21 +121,45 @@ def parse_tasks(tasks_path: Path) -> list[DagTask]:
             optional = task_match.group("optional") == "*"
             deps: list[str] = []
             raw_tasks.append((task_id, task_match.group("title").strip(), done, optional, deps))
+            raw_executors.append("agent")
             current_deps = deps
+            current_idx = len(raw_tasks) - 1
             continue
 
-        if current_deps is not None:
+        if _HEADING_RE.match(line) is not None:
+            current_deps = None
+            current_idx = None
+            continue
+
+        if current_deps is not None and current_idx is not None:
             dep_match = _DEPENDS_RE.match(line)
             if dep_match is not None:
                 for dep_id in _ID_RE.findall(dep_match.group("ids")):
                     if dep_id not in current_deps:
                         current_deps.append(dep_id)
+                continue
+            exe_match = _EXECUTOR_RE.match(line)
+            if exe_match is not None:
+                raw_value = exe_match.group("value").strip()
+                normalized = _EXECUTOR_MAP.get(raw_value.lower())
+                if normalized is None:
+                    raise DagError(f"invalid executor '{raw_value}' on line {line_no}")
+                raw_executors[current_idx] = normalized
 
     all_ids = [item[0] for item in raw_tasks]
+    raw_executor_by_id = {raw_tasks[idx][0]: raw_executors[idx] for idx in range(len(raw_tasks))}
     parsed: list[DagTask] = []
-    for task_id, title, done, optional, deps in raw_tasks:
+    for (task_id, title, done, optional, deps), executor in zip(
+        raw_tasks, raw_executors, strict=True
+    ):
         prefix = f"{task_id}."
         is_leaf = not any(other.startswith(prefix) for other in all_ids)
+        effective_executor = (
+            "human"
+            if executor == "human"
+            or any(raw_executor_by_id.get(anc) == "human" for anc in _ancestors_of(task_id))
+            else executor
+        )
         parsed.append(
             DagTask(
                 task_id=task_id,
@@ -130,6 +168,7 @@ def parse_tasks(tasks_path: Path) -> list[DagTask]:
                 optional=optional,
                 depends_on=tuple(deps),
                 is_leaf=is_leaf,
+                executor=effective_executor,
             )
         )
     return parsed
@@ -245,98 +284,121 @@ def run_dag_waves(
     max_parallel_workers: int = DEFAULT_MAX_PARALLEL_WORKERS,
 ) -> DagRunReport:
     """Execute topological batches with Hydrogen escalation and strict 2-failure anti-loop."""
+    task_map = {task.task_id: task for task in parse_tasks(tasks_path)}
     waves = build_waves(tasks_path)
     batches = slice_batches(waves, max_parallel_workers=max_parallel_workers)
     results: list[TaskAttemptResult] = []
 
-    for batch in batches:
-        for task_id in batch:
-            exec_status, exec_output = execute_fn(task_id, "flash")
-            normalized = exec_status.strip().upper()
-            if normalized == "BLOCKED":
+    for wave in waves:
+        human_ids = [tid for tid in wave if tid in task_map and task_map[tid].executor == "human"]
+        if human_ids:
+            for tid in human_ids:
                 results.append(
                     TaskAttemptResult(
-                        task_id=task_id,
-                        model_used="flash",
-                        attempt=1,
-                        status="BLOCKED",
-                        verify_output=exec_output,
+                        task_id=tid,
+                        model_used="human",
+                        attempt=0,
+                        status="WAITING_HUMAN",
+                        verify_output=f"Awaiting human action: {task_map[tid].title}",
                     )
                 )
-                return DagRunReport(
-                    waves=waves,
-                    batches=batches,
-                    results=results,
-                    status="BLOCKED",
-                    blocked=True,
-                )
+            return DagRunReport(
+                waves=waves,
+                batches=batches,
+                results=results,
+                status="WAITING_HUMAN",
+                blocked=True,
+            )
 
-            if normalized == "OK":
-                verify_rc, verify_out = verify_fn(task_id)
-                if verify_rc == 0:
+        wave_batches = slice_batches([wave], max_parallel_workers=max_parallel_workers)
+        for batch in wave_batches:
+            for task_id in batch:
+                exec_status, exec_output = execute_fn(task_id, "flash")
+                normalized = exec_status.strip().upper()
+                if normalized == "BLOCKED":
                     results.append(
                         TaskAttemptResult(
                             task_id=task_id,
                             model_used="flash",
                             attempt=1,
-                            status="PASS",
-                            verify_output=verify_out,
+                            status="BLOCKED",
+                            verify_output=exec_output,
                         )
                     )
-                    continue
+                    return DagRunReport(
+                        waves=waves,
+                        batches=batches,
+                        results=results,
+                        status="BLOCKED",
+                        blocked=True,
+                    )
 
-            exec_status2, exec_output2 = execute_fn(task_id, "pro")
-            normalized2 = exec_status2.strip().upper()
-            if normalized2 == "BLOCKED":
+                if normalized == "OK":
+                    verify_rc, verify_out = verify_fn(task_id)
+                    if verify_rc == 0:
+                        results.append(
+                            TaskAttemptResult(
+                                task_id=task_id,
+                                model_used="flash",
+                                attempt=1,
+                                status="PASS",
+                                verify_output=verify_out,
+                            )
+                        )
+                        continue
+
+                exec_status2, exec_output2 = execute_fn(task_id, "pro")
+                normalized2 = exec_status2.strip().upper()
+                if normalized2 == "BLOCKED":
+                    results.append(
+                        TaskAttemptResult(
+                            task_id=task_id,
+                            model_used="pro",
+                            attempt=2,
+                            status="BLOCKED",
+                            verify_output=exec_output2,
+                        )
+                    )
+                    return DagRunReport(
+                        waves=waves,
+                        batches=batches,
+                        results=results,
+                        status="BLOCKED",
+                        blocked=True,
+                    )
+
+                failure_output = exec_output2
+                if normalized2 == "OK":
+                    verify_rc2, verify_out2 = verify_fn(task_id)
+                    if verify_rc2 == 0:
+                        results.append(
+                            TaskAttemptResult(
+                                task_id=task_id,
+                                model_used="pro",
+                                attempt=2,
+                                status="PASS",
+                                verify_output=verify_out2,
+                            )
+                        )
+                        continue
+                    failure_output = verify_out2
+
                 results.append(
                     TaskAttemptResult(
                         task_id=task_id,
                         model_used="pro",
                         attempt=2,
-                        status="BLOCKED",
-                        verify_output=exec_output2,
+                        status="ANTI_LOOP_BLOCKED",
+                        verify_output=failure_output,
                     )
                 )
                 return DagRunReport(
                     waves=waves,
                     batches=batches,
                     results=results,
-                    status="BLOCKED",
+                    status="ANTI_LOOP_BLOCKED",
                     blocked=True,
                 )
-
-            failure_output = exec_output2
-            if normalized2 == "OK":
-                verify_rc2, verify_out2 = verify_fn(task_id)
-                if verify_rc2 == 0:
-                    results.append(
-                        TaskAttemptResult(
-                            task_id=task_id,
-                            model_used="pro",
-                            attempt=2,
-                            status="PASS",
-                            verify_output=verify_out2,
-                        )
-                    )
-                    continue
-                failure_output = verify_out2
-
-            results.append(
-                TaskAttemptResult(
-                    task_id=task_id,
-                    model_used="pro",
-                    attempt=2,
-                    status="ANTI_LOOP_BLOCKED",
-                    verify_output=failure_output,
-                )
-            )
-            return DagRunReport(
-                waves=waves,
-                batches=batches,
-                results=results,
-                status="ANTI_LOOP_BLOCKED",
-                blocked=True,
-            )
 
     return DagRunReport(
         waves=waves,

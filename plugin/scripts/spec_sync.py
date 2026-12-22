@@ -33,7 +33,7 @@ BINARY_SNIFF_BYTES = 8192
 SYNC_DIR_ENV = "AI_HARNESS_SYNC_DIR"
 
 VALID_MODES = frozenset({"cross-repo", "same-repo"})
-VALID_ROLES = frozenset({"producer", "consumer", "wave"})
+VALID_ROLES = frozenset({"producer", "consumer", "wave", "hybrid"})
 VALID_STATUSES = frozenset(
     {
         "PRODUCER_READY",
@@ -65,6 +65,8 @@ _COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _RFC3339_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,128}\Z")
 _PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,128}\Z")
+_JCS_DIGEST_RE = re.compile(r"^jcs-sha256-v1:[0-9a-f]{64}$")
+_EDGE_ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 # ASCII controls 0x00-0x08, 0x0B-0x1F, 0x7F (preserving \t=0x09 and \n=0x0A)
 # plus Unicode bidi/BOM invisibles U+200E, U+200F, U+202A-U+202E, U+2066-U+2069, U+FEFF.
@@ -325,6 +327,129 @@ def parse_bool_flag(raw: str, *, flag: str) -> bool:
     raise SyncError(f"invalid boolean `{raw}` for {flag}: expected true or false")
 
 
+def validate_contract_digest(digest: str) -> str:
+    _reject_secret(digest)
+    if _has_control_chars(digest) or not _JCS_DIGEST_RE.fullmatch(digest):
+        raise SyncError("invalid contract digest: expected jcs-sha256-v1:<64-hex>")
+    return digest
+
+
+def validate_edge_id(edge: str) -> str:
+    _reject_secret(edge)
+    if _has_control_chars(edge) or not _EDGE_ID_RE.fullmatch(edge):
+        raise SyncError(f"invalid edge identifier `{edge}`: expected kebab-case")
+    return edge
+
+
+def _load_spec_meta(raw_path: str) -> dict[str, object]:
+    _reject_secret(raw_path)
+    if not raw_path or len(raw_path) > MAX_PATH_LENGTH or _has_control_chars(raw_path):
+        raise SyncError(
+            "invalid --spec-meta path: empty, oversized, or contains control characters"
+        )
+    normalized = raw_path.replace("\\", "/")
+    if ".." in normalized.split("/") or ".." in Path(raw_path).parts:
+        raise SyncError(
+            f"invalid --spec-meta path `{raw_path}`: path traversal `..` is not allowed"
+        )
+
+    meta_path = Path(raw_path).expanduser()
+    if not meta_path.is_absolute():
+        current = Path()
+        for part in meta_path.parts:
+            current = current / part
+            if current.is_symlink() or os.path.islink(current):
+                raise SyncError(f"spec-meta path component must not be a symlink: {current}")
+    else:
+        try:
+            rel_to_cwd = meta_path.relative_to(Path.cwd())
+        except ValueError:
+            rel_to_cwd = None
+        if rel_to_cwd is not None:
+            current = Path.cwd()
+            for part in rel_to_cwd.parts:
+                current = current / part
+                if current.is_symlink() or os.path.islink(current):
+                    raise SyncError(f"spec-meta path component must not be a symlink: {current}")
+    if meta_path.is_symlink() or os.path.islink(meta_path):
+        raise SyncError(f"spec-meta path must not be a symlink: {meta_path}")
+    if meta_path.parent.is_symlink() or os.path.islink(meta_path.parent):
+        raise SyncError(f"spec-meta parent directory must not be a symlink: {meta_path.parent}")
+    if not meta_path.exists():
+        raise SyncError(f"spec-meta file not found: {meta_path}")
+    if not meta_path.is_file():
+        raise SyncError(f"spec-meta path is not a regular file: {meta_path}")
+    if meta_path.stat().st_size > MAX_LEDGER_BYTES:
+        raise SyncError(f"spec-meta exceeds maximum size of {MAX_LEDGER_BYTES} bytes")
+
+    raw_bytes = meta_path.read_bytes()
+    if len(raw_bytes) > MAX_LEDGER_BYTES:
+        raise SyncError(f"spec-meta exceeds maximum size of {MAX_LEDGER_BYTES} bytes")
+    if b"\x00" in raw_bytes[:BINARY_SNIFF_BYTES]:
+        raise SyncError(f"binary or null-byte content in spec-meta: {meta_path}")
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise SyncError(f"spec-meta is not valid UTF-8: {exc}") from None
+
+    def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        obj: dict[str, object] = {}
+        for key, val in pairs:
+            if key in obj:
+                _reject_secret(key)
+                raise SyncError(f"duplicate JSON key in spec-meta: {key!r}")
+            obj[key] = val
+        return obj
+
+    try:
+        parsed: object = json.loads(text, object_pairs_hook=_reject_duplicate_keys)
+    except json.JSONDecodeError as exc:
+        raise SyncError(f"malformed JSON in spec-meta: {exc.msg}") from None
+    if not isinstance(parsed, dict):
+        raise SyncError("spec-meta root must be a JSON object")
+
+    _scan_object_for_secrets(parsed)
+    raw_dict = cast(dict[str, object], parsed)
+    extracted: dict[str, object] = {}
+
+    cid = raw_dict.get("correlation_id")
+    if cid is not None:
+        if not isinstance(cid, str):
+            raise SyncError("invalid `correlation_id` in spec-meta: expected string")
+        extracted["correlation_id"] = validate_correlation_id(cid)
+
+    role = raw_dict.get("role")
+    if role is not None:
+        if not isinstance(role, str) or role not in VALID_ROLES:
+            raise SyncError(f"invalid `role` in spec-meta: {role!r}")
+        extracted["role"] = role
+
+    raw_edges = raw_dict.get("touched_edges")
+    if raw_edges is not None:
+        if not isinstance(raw_edges, list):
+            raise SyncError("invalid `touched_edges` in spec-meta: expected list")
+        edges: list[str] = []
+        for item in cast(list[object], raw_edges):
+            if not isinstance(item, str):
+                raise SyncError("invalid entry in spec-meta `touched_edges`: expected string")
+            edges.append(validate_edge_id(item))
+        extracted["touched_edges"] = edges
+
+    digest = raw_dict.get("target_contract_digest")
+    if digest is not None:
+        if not isinstance(digest, str):
+            raise SyncError("invalid `target_contract_digest` in spec-meta: expected string")
+        extracted["target_contract_digest"] = validate_contract_digest(digest)
+
+    handoff = raw_dict.get("handoff_path")
+    if handoff is not None:
+        if not isinstance(handoff, str):
+            raise SyncError("invalid `handoff_path` in spec-meta: expected string")
+        extracted["handoff_path"] = validate_safe_relative_path(handoff, label="handoff_path")
+
+    return extracted
+
+
 def resolve_state_dir(state_dir_arg: str | None) -> Path:
     raw = (
         state_dir_arg.strip()
@@ -529,6 +654,20 @@ def validate_participant_record(
     if not _RFC3339_UTC_RE.match(updated_at):
         raise SyncError(f"invalid updated_at RFC 3339 UTC timestamp in {ctx}")
 
+    target_contract_digest = _require_opt_str(rec, "target_contract_digest", context=ctx)
+    if target_contract_digest is not None:
+        validate_contract_digest(target_contract_digest)
+
+    raw_edges = rec.get("touched_edges")
+    touched_edges: list[str] = []
+    if raw_edges is not None:
+        if not isinstance(raw_edges, list):
+            raise SyncError(f"invalid `touched_edges` in {ctx}: expected list")
+        for item in cast(list[object], raw_edges):
+            if not isinstance(item, str):
+                raise SyncError(f"invalid `touched_edges` entry in {ctx}: expected string")
+            touched_edges.append(validate_edge_id(item))
+
     return {
         "role": role,
         "repo": repo,
@@ -545,6 +684,8 @@ def validate_participant_record(
         "session_id": session_id,
         "project_id": project_id,
         "handoff_path": handoff_path,
+        "target_contract_digest": target_contract_digest,
+        "touched_edges": touched_edges,
         "pr_number": pr_number,
         "pr_url": pr_url,
         "head_sha": head_sha,
@@ -593,6 +734,9 @@ def validate_ledger_data(
     expected_contracts = _validate_contracts_map(
         data.get("expected_contracts"), context="expected_contracts"
     )
+    expected_contract_digest = _require_opt_str(data, "expected_contract_digest", context="ledger")
+    if expected_contract_digest is not None:
+        validate_contract_digest(expected_contract_digest)
 
     raw_participants = data.get("participants")
     if not isinstance(raw_participants, dict):
@@ -613,6 +757,7 @@ def validate_ledger_data(
         "updated_at": updated_at,
         "global_status": global_status,
         "expected_contracts": expected_contracts,
+        "expected_contract_digest": expected_contract_digest,
         "participants": participants,
     }
 
@@ -666,11 +811,13 @@ def compute_global_status(mode: str, participants: Mapping[str, Mapping[str, obj
 
     if mode == "cross-repo":
         consumers = [p for p in participants.values() if p.get("role") == "consumer"]
+        hybrids = [p for p in participants.values() if p.get("role") == "hybrid"]
+        targets = consumers if consumers else (hybrids if len(hybrids) >= 2 else [])
         ready_states = {"CONSUMER_READY", "PR_OPENED", "CLOSED"}
-        if consumers:
-            if all(str(c.get("status")) in ready_states for c in consumers):
+        if targets:
+            if all(str(c.get("status")) in ready_states for c in targets):
                 return "ALL_CONSUMERS_READY"
-            if any(str(c.get("status")) in ready_states for c in consumers):
+            if any(str(c.get("status")) in ready_states for c in targets):
                 return "CONSUMER_READY"
         if any(s == "PRODUCER_READY" for s in statuses):
             return "PRODUCER_READY"
@@ -720,7 +867,8 @@ def _compute_pending_items(ledger: Mapping[str, object]) -> list[str]:
 
     if mode == "cross-repo":
         consumers = [k for k, v in participants.items() if v.get("role") == "consumer"]
-        if not consumers:
+        hybrids = [k for k, v in participants.items() if v.get("role") == "hybrid"]
+        if not consumers and len(hybrids) < 2:
             pending.append("awaiting consumer registration")
         for key, rec in sorted(participants.items()):
             if rec.get("verify_passed") is not True:
@@ -816,12 +964,28 @@ def format_status_text(ledger: Mapping[str, object]) -> str:
 
 
 def _handle_init(args: argparse.Namespace, deps: RuntimeDeps) -> int:
-    state_dir, ledger_path = resolve_ledger_path(str(args.correlation_id), args.state_dir)
+    meta = _load_spec_meta(str(args.spec_meta)) if args.spec_meta is not None else {}
+    raw_cid = (
+        str(args.correlation_id)
+        if args.correlation_id is not None
+        else cast(str | None, meta.get("correlation_id"))
+    )
+    if raw_cid is None:
+        raise SyncError("--correlation-id is required (pass explicitly or via --spec-meta)")
+    correlation_id = validate_correlation_id(raw_cid)
+
+    state_dir, ledger_path = resolve_ledger_path(correlation_id, args.state_dir)
     if ledger_path.exists() and not bool(args.force):
         raise SyncError(f"ledger already exists (pass --force to overwrite): {ledger_path}")
 
     mode = str(args.mode)
-    role = str(args.role)
+    raw_role = str(args.role) if args.role is not None else cast(str | None, meta.get("role"))
+    if raw_role is None:
+        raise SyncError("--role is required (pass explicitly or via --spec-meta)")
+    if raw_role not in VALID_ROLES:
+        raise SyncError(f"invalid role `{raw_role}`")
+    role = raw_role
+
     participant_key = validate_participant_key(str(args.participant))
     feature = validate_feature_slug(str(args.feature)) if args.feature is not None else None
     if mode == "same-repo" and feature is None:
@@ -841,11 +1005,31 @@ def _handle_init(args: argparse.Namespace, deps: RuntimeDeps) -> int:
     if behind < 0:
         raise SyncError("--behind-base-commits must be >= 0")
 
-    handoff_path = (
-        validate_safe_relative_path(str(args.handoff_path), label="handoff_path")
+    raw_handoff = (
+        str(args.handoff_path)
         if args.handoff_path is not None
+        else cast(str | None, meta.get("handoff_path"))
+    )
+    handoff_path = (
+        validate_safe_relative_path(raw_handoff, label="handoff_path")
+        if raw_handoff is not None
         else None
     )
+    raw_digest = (
+        str(args.contract_digest)
+        if args.contract_digest is not None
+        else cast(str | None, meta.get("target_contract_digest"))
+    )
+    target_contract_digest = (
+        validate_contract_digest(raw_digest) if raw_digest is not None else None
+    )
+    if args.touched_edge is not None:
+        touched_edges = [validate_edge_id(str(e)) for e in cast(Sequence[str], args.touched_edge)]
+    elif "touched_edges" in meta:
+        touched_edges = list(cast(list[str], meta["touched_edges"]))
+    else:
+        touched_edges = []
+
     contracts = _parse_contracts_list(cast(Sequence[str] | None, args.contract))
     status = str(args.status) if args.status is not None else _default_init_status(mode, role)
     now_rfc = format_rfc3339_utc(deps.clock())
@@ -870,6 +1054,8 @@ def _handle_init(args: argparse.Namespace, deps: RuntimeDeps) -> int:
             _validate_project_id(str(args.project_id)) if args.project_id is not None else None
         ),
         "handoff_path": handoff_path,
+        "target_contract_digest": target_contract_digest,
+        "touched_edges": touched_edges,
         "pr_number": None,
         "pr_url": None,
         "head_sha": None,
@@ -877,35 +1063,60 @@ def _handle_init(args: argparse.Namespace, deps: RuntimeDeps) -> int:
         "updated_at": now_rfc,
     }
     participants: dict[str, dict[str, object]] = {participant_key: participant_record}
-    expected_contracts = dict(contracts) if role == "producer" else {}
+    expected_contracts = dict(contracts) if role in {"producer", "hybrid"} else {}
+    expected_contract_digest = (
+        target_contract_digest
+        if role in {"producer", "hybrid"} and target_contract_digest is not None
+        else None
+    )
 
     ledger: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
-        "correlation_id": str(args.correlation_id),
+        "correlation_id": correlation_id,
         "mode": mode,
         "feature": feature,
         "created_at": now_rfc,
         "updated_at": now_rfc,
         "global_status": compute_global_status(mode, participants),
         "expected_contracts": expected_contracts,
+        "expected_contract_digest": expected_contract_digest,
         "participants": participants,
     }
-    validated = validate_ledger_data(ledger, expected_correlation_id=str(args.correlation_id))
+    validated = validate_ledger_data(ledger, expected_correlation_id=correlation_id)
     atomic_write_json(ledger_path, state_dir, validated)
-    print(f"LEDGER INITIALIZED: {args.correlation_id} ({ledger_path})")
+    print(f"LEDGER INITIALIZED: {correlation_id} ({ledger_path})")
     return 0
 
 
 def _handle_update(args: argparse.Namespace, deps: RuntimeDeps) -> int:
-    state_dir, ledger_path, ledger = load_ledger(str(args.correlation_id), args.state_dir)
+    meta = _load_spec_meta(str(args.spec_meta)) if args.spec_meta is not None else {}
+    raw_cid = (
+        str(args.correlation_id)
+        if args.correlation_id is not None
+        else cast(str | None, meta.get("correlation_id"))
+    )
+    if raw_cid is None:
+        raise SyncError("--correlation-id is required (pass explicitly or via --spec-meta)")
+    correlation_id = validate_correlation_id(raw_cid)
+
+    state_dir, ledger_path, ledger = load_ledger(correlation_id, args.state_dir)
     mode = str(ledger["mode"])
     participant_key = validate_participant_key(str(args.participant))
     participants = cast(dict[str, dict[str, object]], ledger["participants"])
     existing = participants.get(participant_key)
 
+    effective_role = str(args.role) if args.role is not None else cast(str | None, meta.get("role"))
+    if effective_role is not None and effective_role not in VALID_ROLES:
+        raise SyncError(f"invalid role `{effective_role}`")
+
     now_rfc = format_rfc3339_utc(deps.clock())
     if existing is None:
-        if args.role is None or args.repo is None or args.repo_path is None or args.branch is None:
+        if (
+            effective_role is None
+            or args.repo is None
+            or args.repo_path is None
+            or args.branch is None
+        ):
             raise SyncError(
                 f"new participant `{participant_key}` requires "
                 "--role, --repo, --repo-path, --branch"
@@ -916,7 +1127,7 @@ def _handle_update(args: argparse.Namespace, deps: RuntimeDeps) -> int:
         if mode == "cross-repo" and wave is not None:
             raise SyncError("--wave is not allowed in cross-repo mode")
         record: dict[str, object] = {
-            "role": str(args.role),
+            "role": effective_role,
             "repo": validate_single_line_field(str(args.repo), label="repo"),
             "repo_path": validate_repo_path(str(args.repo_path)),
             "branch": validate_single_line_field(str(args.branch), label="branch"),
@@ -931,6 +1142,8 @@ def _handle_update(args: argparse.Namespace, deps: RuntimeDeps) -> int:
             "session_id": None,
             "project_id": None,
             "handoff_path": None,
+            "target_contract_digest": None,
+            "touched_edges": [],
             "pr_number": None,
             "pr_url": None,
             "head_sha": None,
@@ -941,8 +1154,8 @@ def _handle_update(args: argparse.Namespace, deps: RuntimeDeps) -> int:
         record = dict(existing)
         record["status"] = str(args.status)
         record["updated_at"] = now_rfc
-        if args.role is not None:
-            record["role"] = str(args.role)
+        if effective_role is not None:
+            record["role"] = effective_role
         if args.repo is not None:
             record["repo"] = validate_single_line_field(str(args.repo), label="repo")
         if args.repo_path is not None:
@@ -972,20 +1185,44 @@ def _handle_update(args: argparse.Namespace, deps: RuntimeDeps) -> int:
         record["session_id"] = validate_session_id(str(args.session_id))
     if args.project_id is not None:
         record["project_id"] = _validate_project_id(str(args.project_id))
+
     if args.handoff_path is not None:
         record["handoff_path"] = validate_safe_relative_path(
             str(args.handoff_path), label="handoff_path"
         )
+    elif "handoff_path" in meta:
+        record["handoff_path"] = meta["handoff_path"]
+
+    if args.contract_digest is not None:
+        record["target_contract_digest"] = validate_contract_digest(str(args.contract_digest))
+    elif "target_contract_digest" in meta:
+        record["target_contract_digest"] = meta["target_contract_digest"]
+
+    if args.touched_edge is not None:
+        record["touched_edges"] = [
+            validate_edge_id(str(e)) for e in cast(Sequence[str], args.touched_edge)
+        ]
+    elif "touched_edges" in meta:
+        record["touched_edges"] = list(cast(list[str], meta["touched_edges"]))
 
     if args.contract is not None:
         new_contracts = _parse_contracts_list(cast(Sequence[str], args.contract))
         merged_contracts = dict(cast(dict[str, str], record["contracts"]))
         merged_contracts.update(new_contracts)
         record["contracts"] = merged_contracts
-        if record["role"] == "producer":
+        if record["role"] in {"producer", "hybrid"}:
             expected_map = dict(cast(dict[str, str], ledger["expected_contracts"]))
             expected_map.update(new_contracts)
             ledger["expected_contracts"] = expected_map
+
+    rec_role = str(record["role"])
+    rec_digest = cast(str | None, record.get("target_contract_digest"))
+    if (
+        rec_role in {"producer", "hybrid"}
+        and rec_digest is not None
+        and (ledger.get("expected_contract_digest") is None or rec_role == "producer")
+    ):
+        ledger["expected_contract_digest"] = rec_digest
 
     if args.feature is not None:
         ledger["feature"] = validate_feature_slug(str(args.feature))
@@ -994,9 +1231,9 @@ def _handle_update(args: argparse.Namespace, deps: RuntimeDeps) -> int:
     ledger["updated_at"] = now_rfc
     ledger["global_status"] = compute_global_status(mode, participants)
 
-    validated = validate_ledger_data(ledger, expected_correlation_id=str(args.correlation_id))
+    validated = validate_ledger_data(ledger, expected_correlation_id=correlation_id)
     atomic_write_json(ledger_path, state_dir, validated)
-    print(f"LEDGER UPDATED: {args.correlation_id} {participant_key}={args.status}")
+    print(f"LEDGER UPDATED: {correlation_id} {participant_key}={args.status}")
     return 0
 
 
@@ -1151,18 +1388,27 @@ def _read_sidecar_digest(
 def _evaluate_cross_repo_parity(
     expected_contracts: Mapping[str, str],
     participants: Mapping[str, Mapping[str, object]],
+    *,
+    expected_contract_digest: str | None = None,
 ) -> list[str]:
     failures: list[str] = []
-    producers = [k for k, v in sorted(participants.items()) if v.get("role") == "producer"]
-    consumers = [k for k, v in sorted(participants.items()) if v.get("role") == "consumer"]
+    hybrids = [k for k, v in sorted(participants.items()) if v.get("role") == "hybrid"]
+    producers = [
+        k for k, v in sorted(participants.items()) if v.get("role") in {"producer", "hybrid"}
+    ]
+    consumers = [
+        k for k, v in sorted(participants.items()) if v.get("role") in {"consumer", "hybrid"}
+    ]
     if not producers:
         failures.append("cross-repo parity requires at least one producer participant")
     if not consumers:
         failures.append("cross-repo parity requires at least one consumer participant")
+    if hybrids and len(participants) < 2:
+        failures.append("cross-repo parity requires at least 2 participants")
 
     for key, rec in sorted(participants.items()):
         role = str(rec.get("role", ""))
-        if role not in {"producer", "consumer"}:
+        if role not in {"producer", "consumer", "hybrid"}:
             failures.append(f"{key}: invalid role `{role}` for cross-repo mode")
         status = str(rec.get("status", ""))
         if status in {"FAILED", "ABORTED"}:
@@ -1183,6 +1429,26 @@ def _evaluate_cross_repo_parity(
         behind = rec.get("behind_base_commits")
         if isinstance(behind, bool) or not isinstance(behind, int) or behind != 0:
             failures.append(f"{key}: behind_base_commits must be 0 (got `{behind}`)")
+
+    has_any_target_digest = any(
+        rec.get("target_contract_digest") is not None for rec in participants.values()
+    )
+    if expected_contract_digest is not None or has_any_target_digest:
+        if expected_contract_digest is None:
+            failures.append(
+                "expected_contract_digest is missing in ledger while participants "
+                "declare target_contract_digest"
+            )
+        else:
+            for key, rec in sorted(participants.items()):
+                p_digest = rec.get("target_contract_digest")
+                if not isinstance(p_digest, str) or not _JCS_DIGEST_RE.match(p_digest):
+                    failures.append(f"{key}: missing or invalid target_contract_digest")
+                elif p_digest != expected_contract_digest:
+                    failures.append(
+                        f"{key}: target_contract_digest mismatch "
+                        f"(expected {expected_contract_digest[:24]}, got {p_digest[:24]})"
+                    )
 
     all_contracts = sorted(
         set(expected_contracts)
@@ -1338,7 +1604,12 @@ def evaluate_parity(ledger: Mapping[str, object], *, target_wave: int | None = N
     participants = cast(Mapping[str, Mapping[str, object]], ledger.get("participants", {}))
     if mode == "cross-repo":
         expected_contracts = cast(Mapping[str, str], ledger.get("expected_contracts", {}))
-        return _evaluate_cross_repo_parity(expected_contracts, participants)
+        expected_digest = cast(str | None, ledger.get("expected_contract_digest"))
+        return _evaluate_cross_repo_parity(
+            expected_contracts,
+            participants,
+            expected_contract_digest=expected_digest,
+        )
     if mode == "same-repo":
         feature_raw = ledger.get("feature")
         feature = str(feature_raw) if isinstance(feature_raw, str) else None
@@ -1717,13 +1988,29 @@ def build_resume_hint(
 
 
 def _handle_dispatch(args: argparse.Namespace, deps: RuntimeDeps) -> int:
-    _state_dir, ledger_path, ledger = load_ledger(str(args.correlation_id), args.state_dir)
+    meta = _load_spec_meta(str(args.spec_meta)) if args.spec_meta is not None else {}
+    raw_cid = (
+        str(args.correlation_id)
+        if args.correlation_id is not None
+        else cast(str | None, meta.get("correlation_id"))
+    )
+    if raw_cid is None:
+        raise SyncError("--correlation-id is required (pass explicitly or via --spec-meta)")
+    correlation_id = validate_correlation_id(raw_cid)
+
+    _state_dir, ledger_path, ledger = load_ledger(correlation_id, args.state_dir)
     target_repo = str(args.target_repo).strip()
     if not target_repo or _has_control_chars(target_repo):
         raise SyncError("invalid --target-repo: empty or contains control characters")
     rule = contains_secret_pattern(target_repo)
     if rule is not None:
         raise SyncError(f"secret pattern rejected ({rule})")
+
+    handoff_arg = (
+        cast(str | None, args.handoff_path)
+        if args.handoff_path is not None
+        else cast(str | None, meta.get("handoff_path"))
+    )
 
     return dispatch_session(
         ledger,
@@ -1733,7 +2020,7 @@ def _handle_dispatch(args: argparse.Namespace, deps: RuntimeDeps) -> int:
         project_id=cast(str | None, args.project_id),
         projects_file=cast(str | None, args.projects_file),
         endpoint=cast(str | None, args.endpoint),
-        handoff_path=cast(str | None, args.handoff_path),
+        handoff_path=handoff_arg,
         title=cast(str | None, args.title),
         model=str(args.model),
         timeout=float(args.timeout),
@@ -1762,10 +2049,11 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="subcommand", required=True)
 
     init_p = subparsers.add_parser("init", help="Initialize a new out-of-git Sync Ledger")
-    init_p.add_argument("--correlation-id", required=True)
+    init_p.add_argument("--spec-meta", default=None)
+    init_p.add_argument("--correlation-id", default=None)
     init_p.add_argument("--mode", choices=sorted(VALID_MODES), required=True)
     init_p.add_argument("--participant", required=True)
-    init_p.add_argument("--role", choices=sorted(VALID_ROLES), required=True)
+    init_p.add_argument("--role", choices=sorted(VALID_ROLES), default=None)
     init_p.add_argument("--repo", required=True)
     init_p.add_argument("--repo-path", required=True)
     init_p.add_argument("--branch", required=True)
@@ -1782,12 +2070,15 @@ def _build_parser() -> argparse.ArgumentParser:
     init_p.add_argument("--session-id", default=None)
     init_p.add_argument("--project-id", default=None)
     init_p.add_argument("--handoff-path", default=None)
+    init_p.add_argument("--contract-digest", default=None)
+    init_p.add_argument("--touched-edge", action="append", default=None)
     init_p.add_argument("--contract", action="append", default=None)
     init_p.add_argument("--force", action="store_true")
     init_p.add_argument("--state-dir", default=None)
 
     upd_p = subparsers.add_parser("update", help="Update a participant in an existing Sync Ledger")
-    upd_p.add_argument("--correlation-id", required=True)
+    upd_p.add_argument("--spec-meta", default=None)
+    upd_p.add_argument("--correlation-id", default=None)
     upd_p.add_argument("--participant", required=True)
     upd_p.add_argument("--role", choices=sorted(VALID_ROLES), default=None)
     upd_p.add_argument("--repo", default=None)
@@ -1804,6 +2095,8 @@ def _build_parser() -> argparse.ArgumentParser:
     upd_p.add_argument("--session-id", default=None)
     upd_p.add_argument("--project-id", default=None)
     upd_p.add_argument("--handoff-path", default=None)
+    upd_p.add_argument("--contract-digest", default=None)
+    upd_p.add_argument("--touched-edge", action="append", default=None)
     upd_p.add_argument("--contract", action="append", default=None)
     upd_p.add_argument("--state-dir", default=None)
 
@@ -1847,7 +2140,8 @@ def _build_parser() -> argparse.ArgumentParser:
     watch_p.add_argument("--state-dir", default=None)
 
     disp_p = subparsers.add_parser("dispatch", help="Dispatch or format a target session handoff")
-    disp_p.add_argument("--correlation-id", required=True)
+    disp_p.add_argument("--spec-meta", default=None)
+    disp_p.add_argument("--correlation-id", default=None)
     disp_p.add_argument("--target-repo", required=True)
     disp_p.add_argument(
         "--transport",

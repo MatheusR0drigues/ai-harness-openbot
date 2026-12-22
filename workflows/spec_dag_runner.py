@@ -164,7 +164,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         verdict = (
             "PASS"
             if report.status == "PASS"
-            else ("BLOCKED" if report.status == "BLOCKED" else "FAIL")
+            else ("BLOCKED" if report.status in ("BLOCKED", "WAITING_HUMAN") else "FAIL")
         )
         for item in report.results:
             dag_runner.upsert_task(
@@ -187,8 +187,28 @@ def main(argv: Sequence[str] | None = None) -> int:
             created_at=now,
         )
 
-    print(json.dumps({"feature": feature, "status": report.status, "blocked": report.blocked}))
-    return 0 if report.status == "PASS" else 1
+    payload: dict[str, object] = {
+        "feature": feature,
+        "status": report.status,
+        "blocked": report.blocked,
+    }
+    if report.status == "WAITING_HUMAN":
+        task_map = {task.task_id: task for task in dag_runner.parse_tasks(tasks_path)}
+        payload["waiting_human"] = [
+            {
+                "task_id": item.task_id,
+                "title": task_map[item.task_id].title if item.task_id in task_map else "",
+            }
+            for item in report.results
+            if item.status == "WAITING_HUMAN"
+        ]
+
+    print(json.dumps(payload))
+    if report.status == "PASS":
+        return 0
+    if report.status == "WAITING_HUMAN":
+        return 3
+    return 1
 
 
 if __name__ == "__main__":

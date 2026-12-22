@@ -1025,3 +1025,107 @@ def test_config_loads_ecosystem_settings(tmp_path: Path) -> None:
 def test_config_rejects_invalid_ecosystem_section(tmp_path: Path, body: str, message: str) -> None:
     with pytest.raises(ConfigError, match=message):
         config.load(write(tmp_path, body))
+
+
+@pytest.mark.parametrize("role", ["producer", "consumer", "peer"])
+def test_ecosystem_legacy_keys_backward_compatible(tmp_path: Path, role: str) -> None:
+    text = (
+        f'[ecosystem]\nname = "orders-api"\nrole = "{role}"\n'
+        'peers = ["billing-api"]\ncontracts = ["contracts/order.schema.json"]\n'
+    )
+    cfg = config.load(write(tmp_path, text))
+
+    assert cfg.ecosystem == config.EcosystemSettings(
+        name="orders-api",
+        role=role,
+        peers=("billing-api",),
+        contracts=("contracts/order.schema.json",),
+    )
+
+
+def test_ecosystem_hybrid_and_edge_fields_parsed(tmp_path: Path) -> None:
+    text = (
+        '[ecosystem]\nname = "orders-api"\nrole = "hybrid"\n'
+        'control_repo = "platform-release"\n'
+        'peers = ["billing-api", "storefront", "billing-api"]\n'
+        'contracts = ["contracts/order.schema.json"]\n'
+        'owned_edges = ["orders-to-storefront", "orders-to-storefront"]\n'
+        'consumed_edges = ["billing-to-orders"]\n'
+        'communicates_with = ["billing-api", "fraud-engine"]\n'
+        'conformance_profiles = ["storefront-v1", "orders-v2"]\n'
+    )
+    cfg = config.load(write(tmp_path, text))
+
+    assert cfg.ecosystem == config.EcosystemSettings(
+        name="orders-api",
+        role="hybrid",
+        peers=("billing-api", "storefront"),
+        contracts=("contracts/order.schema.json",),
+        control_repo="platform-release",
+        owned_edges=("orders-to-storefront",),
+        consumed_edges=("billing-to-orders",),
+        communicates_with=("billing-api", "fraud-engine"),
+        conformance_profiles=("storefront-v1", "orders-v2"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ('[ecosystem]\nrole = "hybrid"\nextra_key = "x"\n', r"unknown key `extra_key`"),
+        (
+            '[ecosystem]\nrole = "hybrid"\ncontrol_repo = "Bad_Repo"\n',
+            r"ecosystem\.control_repo.*Bad_Repo",
+        ),
+        (
+            '[ecosystem]\nrole = "hybrid"\ncontrol_repo = ""\n',
+            r"ecosystem\.control_repo",
+        ),
+        (
+            '[ecosystem]\nrole = "hybrid"\nowned_edges = ["Bad_Edge"]\n',
+            r"ecosystem\.owned_edges.*Bad_Edge",
+        ),
+        (
+            '[ecosystem]\nrole = "hybrid"\nconsumed_edges = ["Bad_Edge"]\n',
+            r"ecosystem\.consumed_edges.*Bad_Edge",
+        ),
+        (
+            '[ecosystem]\nrole = "hybrid"\ncommunicates_with = ["BadPeer"]\n',
+            r"ecosystem\.communicates_with.*BadPeer",
+        ),
+        (
+            '[ecosystem]\nrole = "hybrid"\nconformance_profiles = ["BadProfile"]\n',
+            r"ecosystem\.conformance_profiles.*BadProfile",
+        ),
+    ],
+)
+def test_ecosystem_rejects_unknown_key_and_non_kebab(
+    tmp_path: Path, body: str, message: str
+) -> None:
+    with pytest.raises(ConfigError, match=message):
+        config.load(write(tmp_path, body))
+
+
+def test_ecosystem_rejects_owned_and_consumed_edge_overlap(tmp_path: Path) -> None:
+    text = (
+        '[ecosystem]\nrole = "hybrid"\n'
+        'owned_edges = ["orders-to-storefront", "orders-to-billing"]\n'
+        'consumed_edges = ["billing-to-orders", "orders-to-storefront"]\n'
+    )
+    with pytest.raises(ConfigError, match="orders-to-storefront"):
+        config.load(write(tmp_path, text))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '[ecosystem]\ncontrol_repo = "platform-release"\n',
+        '[ecosystem]\nowned_edges = ["orders-to-storefront"]\n',
+        '[ecosystem]\nconsumed_edges = ["billing-to-orders"]\n',
+        '[ecosystem]\ncommunicates_with = ["billing-api"]\n',
+        '[ecosystem]\nconformance_profiles = ["storefront-v1"]\n',
+    ],
+)
+def test_ecosystem_requires_role_when_new_keys_present(tmp_path: Path, body: str) -> None:
+    with pytest.raises(ConfigError, match=r"ecosystem\.role is required"):
+        config.load(write(tmp_path, body))

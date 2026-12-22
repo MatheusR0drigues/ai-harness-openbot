@@ -80,8 +80,20 @@ SKILLS_KEYS = frozenset({"enabled"})
 AGENTS_KEYS = frozenset({"allow_override"})
 INIT_KEYS = frozenset({"skip_templates"})
 INIT_TEMPLATE_NAMES = ("anti-patterns", "product", "structure", "tech")
-ECOSYSTEM_KEYS = frozenset({"name", "role", "peers", "contracts"})
-ECOSYSTEM_ROLES = ("producer", "consumer", "peer")
+ECOSYSTEM_KEYS = frozenset(
+    {
+        "name",
+        "role",
+        "peers",
+        "contracts",
+        "control_repo",
+        "owned_edges",
+        "consumed_edges",
+        "communicates_with",
+        "conformance_profiles",
+    }
+)
+ECOSYSTEM_ROLES = ("producer", "consumer", "peer", "hybrid")
 CONTRACT_PREFIXES = ("contracts/", "schemas/")
 SECRETS_KEYS = frozenset({"extra_patterns", "exempt_paths", "safe_values", "safe_value_patterns"})
 SCAN_KEYS = frozenset({"include", "exempt_paths"})
@@ -169,6 +181,11 @@ class EcosystemSettings:
     role: str = ""
     peers: tuple[str, ...] = ()
     contracts: tuple[str, ...] = ()
+    control_repo: str = ""
+    owned_edges: tuple[str, ...] = ()
+    consumed_edges: tuple[str, ...] = ()
+    communicates_with: tuple[str, ...] = ()
+    conformance_profiles: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -575,8 +592,32 @@ def _parse_ecosystem(value: object) -> EcosystemSettings:
                 f"ecosystem.name: invalid identifier `{name}` (expected lowercase kebab-case)"
             )
 
+    control_repo = ""
+    if "control_repo" in table:
+        control_repo = _str(table["control_repo"], "ecosystem.control_repo")
+        if PACK_ITEM_RE.fullmatch(control_repo) is None:
+            raise ConfigError(
+                f"ecosystem.control_repo: invalid identifier `{control_repo}` "
+                "(expected lowercase kebab-case)"
+            )
+
     peers = _kebab_list(table.get("peers", []), "ecosystem.peers")
     contracts = _parse_contract_paths(table.get("contracts", []), "ecosystem.contracts")
+    owned_edges = _kebab_list(table.get("owned_edges", []), "ecosystem.owned_edges")
+    consumed_edges = _kebab_list(table.get("consumed_edges", []), "ecosystem.consumed_edges")
+    communicates_with = _kebab_list(
+        table.get("communicates_with", []), "ecosystem.communicates_with"
+    )
+    conformance_profiles = _kebab_list(
+        table.get("conformance_profiles", []), "ecosystem.conformance_profiles"
+    )
+
+    overlap = sorted(set(owned_edges) & set(consumed_edges))
+    if overlap:
+        raise ConfigError(
+            "ecosystem.owned_edges and ecosystem.consumed_edges must be disjoint; "
+            f"overlapping edge(s): {', '.join(overlap)}"
+        )
 
     role = ""
     if "role" in table:
@@ -585,12 +626,20 @@ def _parse_ecosystem(value: object) -> EcosystemSettings:
             raise ConfigError(
                 f"ecosystem.role must be one of {', '.join(ECOSYSTEM_ROLES)}; got `{role}`"
             )
-    elif name or peers or contracts:
-        raise ConfigError(
-            "ecosystem.role is required when [ecosystem] declares name, peers or contracts"
-        )
+    else:
+        raise ConfigError("ecosystem.role is required when [ecosystem] declares configuration keys")
 
-    return EcosystemSettings(name=name, role=role, peers=peers, contracts=contracts)
+    return EcosystemSettings(
+        name=name,
+        role=role,
+        peers=peers,
+        contracts=contracts,
+        control_repo=control_repo,
+        owned_edges=owned_edges,
+        consumed_edges=consumed_edges,
+        communicates_with=communicates_with,
+        conformance_profiles=conformance_profiles,
+    )
 
 
 def parse(data: dict[str, object]) -> HarnessConfig:

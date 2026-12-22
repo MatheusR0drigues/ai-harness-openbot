@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import importlib.util
 import json
@@ -10,6 +11,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
+from typing import cast
 
 import pytest
 
@@ -2428,3 +2430,969 @@ def test_validate_pr_url_rejects_empty_host_and_embedded_credentials(
         assert "ERROR:" in io.err
         assert secret_pass not in io.err
         assert secret_pass not in io.out
+
+
+def test_spec_meta_autofills_and_cli_flags_override(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod = _load_spec_sync()
+    clock = _FakeClock()
+    state_dir = tmp_path / "state"
+    digest_a = "jcs-sha256-v1:" + ("a" * 64)
+    digest_b = "jcs-sha256-v1:" + ("b" * 64)
+
+    prod_meta = tmp_path / "prod.spec.meta.json"
+    prod_meta.write_text(
+        json.dumps(
+            {
+                "schema_version": "xrepo-spec-meta-v1",
+                "correlation_id": "meta-flow-01",
+                "role": "producer",
+                "interaction_class": "semantic_state",
+                "topology_mode": "federated",
+                "touched_edges": ["orders-to-storefront"],
+                "depends_on": [],
+                "target_contract_digest": digest_a,
+                "handoff_path": "specs/orders-v2/handoff-storefront.md",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    code_init = mod.main(
+        [
+            "init",
+            "--spec-meta",
+            str(prod_meta),
+            "--mode",
+            "cross-repo",
+            "--participant",
+            "catalog-service",
+            "--repo",
+            "acme/catalog-service",
+            "--repo-path",
+            str(tmp_path / "catalog-service"),
+            "--branch",
+            "feat/orders-v2",
+            "--state-dir",
+            str(state_dir),
+        ],
+        deps=_make_deps(mod, clock),
+    )
+    assert code_init == 0
+    capsys.readouterr()
+
+    ledger = json.loads((state_dir / "meta-flow-01.json").read_text(encoding="utf-8"))
+    assert ledger["schema_version"] == 1
+    assert ledger["correlation_id"] == "meta-flow-01"
+    assert ledger["expected_contract_digest"] == digest_a
+    prod_rec = ledger["participants"]["catalog-service"]
+    assert prod_rec["role"] == "producer"
+    assert prod_rec["touched_edges"] == ["orders-to-storefront"]
+    assert prod_rec["target_contract_digest"] == digest_a
+    assert prod_rec["handoff_path"] == "specs/orders-v2/handoff-storefront.md"
+
+    # Explicit CLI flags override values from --spec-meta on init.
+    code_override_init = mod.main(
+        [
+            "init",
+            "--spec-meta",
+            str(prod_meta),
+            "--correlation-id",
+            "meta-flow-override",
+            "--mode",
+            "cross-repo",
+            "--participant",
+            "public-storefront",
+            "--role",
+            "consumer",
+            "--repo",
+            "acme/public-storefront",
+            "--repo-path",
+            str(tmp_path / "public-storefront"),
+            "--branch",
+            "feat/orders-override",
+            "--contract-digest",
+            digest_b,
+            "--handoff-path",
+            "specs/orders-v2/custom-handoff.md",
+            "--touched-edge",
+            "custom-edge",
+            "--state-dir",
+            str(state_dir),
+        ],
+        deps=_make_deps(mod, clock),
+    )
+    assert code_override_init == 0
+    capsys.readouterr()
+
+    override_ledger = json.loads(
+        (state_dir / "meta-flow-override.json").read_text(encoding="utf-8")
+    )
+    assert override_ledger["correlation_id"] == "meta-flow-override"
+    assert override_ledger["expected_contract_digest"] is None
+    ov_rec = override_ledger["participants"]["public-storefront"]
+    assert ov_rec["role"] == "consumer"
+    assert ov_rec["target_contract_digest"] == digest_b
+    assert ov_rec["handoff_path"] == "specs/orders-v2/custom-handoff.md"
+    assert ov_rec["touched_edges"] == ["custom-edge"]
+
+    # update autofills from --spec-meta and allows CLI override.
+    cons_meta = tmp_path / "cons.spec.meta.json"
+    cons_meta.write_text(
+        json.dumps(
+            {
+                "schema_version": "xrepo-spec-meta-v1",
+                "correlation_id": "meta-flow-01",
+                "role": "consumer",
+                "interaction_class": "semantic_state",
+                "topology_mode": "federated",
+                "touched_edges": ["orders-to-storefront"],
+                "depends_on": [],
+                "target_contract_digest": digest_a,
+                "handoff_path": "specs/orders-v2/handoff-cons.md",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    code_upd = mod.main(
+        [
+            "update",
+            "--spec-meta",
+            str(cons_meta),
+            "--participant",
+            "public-storefront",
+            "--repo",
+            "acme/public-storefront",
+            "--repo-path",
+            str(tmp_path / "public-storefront"),
+            "--branch",
+            "feat/orders-cons",
+            "--status",
+            "CONSUMER_READY",
+            "--state-dir",
+            str(state_dir),
+        ],
+        deps=_make_deps(mod, clock),
+    )
+    assert code_upd == 0
+    capsys.readouterr()
+
+    updated_ledger = json.loads((state_dir / "meta-flow-01.json").read_text(encoding="utf-8"))
+    cons_rec = updated_ledger["participants"]["public-storefront"]
+    assert cons_rec["role"] == "consumer"
+    assert cons_rec["touched_edges"] == ["orders-to-storefront"]
+    assert cons_rec["target_contract_digest"] == digest_a
+    assert cons_rec["handoff_path"] == "specs/orders-v2/handoff-cons.md"
+
+    code_upd_override = mod.main(
+        [
+            "update",
+            "--spec-meta",
+            str(cons_meta),
+            "--participant",
+            "public-storefront",
+            "--role",
+            "hybrid",
+            "--status",
+            "CONSUMER_READY",
+            "--contract-digest",
+            digest_b,
+            "--handoff-path",
+            "specs/orders-v2/override-cons.md",
+            "--touched-edge",
+            "edge-override",
+            "--state-dir",
+            str(state_dir),
+        ],
+        deps=_make_deps(mod, clock),
+    )
+    assert code_upd_override == 0
+    capsys.readouterr()
+    ov_upd_ledger = json.loads((state_dir / "meta-flow-01.json").read_text(encoding="utf-8"))
+    ov_cons_rec = ov_upd_ledger["participants"]["public-storefront"]
+    assert ov_cons_rec["role"] == "hybrid"
+    assert ov_cons_rec["target_contract_digest"] == digest_b
+    assert ov_cons_rec["handoff_path"] == "specs/orders-v2/override-cons.md"
+    assert ov_cons_rec["touched_edges"] == ["edge-override"]
+
+    # dispatch autofills correlation_id and handoff_path from --spec-meta, and allows override.
+    extra_dispatch = (
+        ["--endpoint", "http://127.0.0.1:41234", "--project-id", "proj-meta-01"]
+        if mod.DEFAULT_TRANSPORT not in {"claude", "openbot"}
+        else []
+    )
+
+    def _extract_dispatch_meta(payload: dict[str, object]) -> dict[str, object]:
+        if "prompt" in payload:
+            prompt_list = cast(list[dict[str, object]], payload["prompt"])
+            return cast(dict[str, object], json.loads(str(prompt_list[0]["text"])))
+        return payload
+
+    code_disp = mod.main(
+        [
+            "dispatch",
+            "--spec-meta",
+            str(prod_meta),
+            "--target-repo",
+            "acme/public-storefront",
+            "--transport",
+            mod.DEFAULT_TRANSPORT,
+            *extra_dispatch,
+            "--dry-run",
+            "--state-dir",
+            str(state_dir),
+        ],
+        deps=_make_deps(mod, clock),
+    )
+    disp_out = _extract_dispatch_meta(json.loads(capsys.readouterr().out))
+    assert code_disp == 0
+    assert disp_out["correlation_id"] == "meta-flow-01"
+    assert disp_out["handoff_path"] == "specs/orders-v2/handoff-storefront.md"
+
+    code_disp_ov = mod.main(
+        [
+            "dispatch",
+            "--spec-meta",
+            str(prod_meta),
+            "--correlation-id",
+            "meta-flow-override",
+            "--handoff-path",
+            "specs/orders-v2/dispatch-override.md",
+            "--target-repo",
+            "acme/public-storefront",
+            "--transport",
+            mod.DEFAULT_TRANSPORT,
+            *extra_dispatch,
+            "--dry-run",
+            "--state-dir",
+            str(state_dir),
+        ],
+        deps=_make_deps(mod, clock),
+    )
+    disp_ov_out = _extract_dispatch_meta(json.loads(capsys.readouterr().out))
+    assert code_disp_ov == 0
+    assert disp_ov_out["correlation_id"] == "meta-flow-override"
+    assert disp_ov_out["handoff_path"] == "specs/orders-v2/dispatch-override.md"
+
+
+def test_spec_meta_rejects_missing_symlink_traversal_and_invalid_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod = _load_spec_sync()
+    state_dir = tmp_path / "state"
+    assert _init_producer(mod, state_dir, correlation_id="meta-err-01") == 0
+    capsys.readouterr()
+
+    ledger_path = state_dir / "meta-err-01.json"
+    original_bytes = ledger_path.read_bytes()
+
+    # 1) Missing file
+    missing_meta = tmp_path / "does-not-exist.meta.json"
+    code_missing = mod.main(
+        [
+            "update",
+            "--spec-meta",
+            str(missing_meta),
+            "--correlation-id",
+            "meta-err-01",
+            "--participant",
+            "catalog-service",
+            "--status",
+            "PRODUCER_READY",
+            "--state-dir",
+            str(state_dir),
+        ],
+        deps=_make_deps(mod),
+    )
+    assert code_missing == 1
+    assert "ERROR:" in capsys.readouterr().err
+    assert ledger_path.read_bytes() == original_bytes
+
+    # 2) Invalid JSON
+    bad_json = tmp_path / "bad.meta.json"
+    bad_json.write_text("{not valid json", encoding="utf-8")
+    code_json = mod.main(
+        [
+            "init",
+            "--spec-meta",
+            str(bad_json),
+            "--mode",
+            "cross-repo",
+            "--participant",
+            "p1",
+            "--repo",
+            "acme/p1",
+            "--repo-path",
+            "/work/p1",
+            "--branch",
+            "feat/x",
+            "--state-dir",
+            str(state_dir),
+        ],
+        deps=_make_deps(mod),
+    )
+    assert code_json == 1
+    assert "ERROR:" in capsys.readouterr().err
+    assert not (state_dir / "bad.json").exists()
+
+    # 3) Path traversal with ..
+    sub_dir = tmp_path / "sub"
+    sub_dir.mkdir()
+    valid_meta = tmp_path / "valid.meta.json"
+    valid_meta.write_text(
+        json.dumps({"correlation_id": "meta-err-01", "role": "producer"}) + "\n",
+        encoding="utf-8",
+    )
+    traversal_path = f"{sub_dir}{'/'}..{'/'}valid.meta.json"
+    code_trav = mod.main(
+        [
+            "dispatch",
+            "--spec-meta",
+            traversal_path,
+            "--target-repo",
+            "acme/consumer",
+            "--transport",
+            mod.DEFAULT_TRANSPORT,
+            "--dry-run",
+            "--state-dir",
+            str(state_dir),
+        ],
+        deps=_make_deps(mod),
+    )
+    assert code_trav == 1
+    assert "ERROR:" in capsys.readouterr().err
+    assert ledger_path.read_bytes() == original_bytes
+
+    # 4) Symlink rejected
+    orig_is_symlink = Path.is_symlink
+
+    def fake_is_symlink(self: Path) -> bool:
+        return self == valid_meta or orig_is_symlink(self)
+
+    monkeypatch.setattr(Path, "is_symlink", fake_is_symlink)
+    code_sym = mod.main(
+        [
+            "update",
+            "--spec-meta",
+            str(valid_meta),
+            "--participant",
+            "catalog-service",
+            "--status",
+            "PRODUCER_READY",
+            "--state-dir",
+            str(state_dir),
+        ],
+        deps=_make_deps(mod),
+    )
+    sym_err = capsys.readouterr().err
+    assert code_sym == 1
+    assert "symlink" in sym_err.lower()
+    assert ledger_path.read_bytes() == original_bytes
+    monkeypatch.setattr(Path, "is_symlink", orig_is_symlink)
+
+    # 5) Secret pattern inside spec.meta.json rejected without echo
+    synthetic_secret = "gh" + "p_" + ("z" * 36)
+    secret_meta = tmp_path / "secret.meta.json"
+    secret_meta.write_text(
+        json.dumps(
+            {
+                "correlation_id": "meta-err-01",
+                "role": "producer",
+                "note": synthetic_secret,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    code_sec = mod.main(
+        [
+            "update",
+            "--spec-meta",
+            str(secret_meta),
+            "--participant",
+            "catalog-service",
+            "--status",
+            "PRODUCER_READY",
+            "--state-dir",
+            str(state_dir),
+        ],
+        deps=_make_deps(mod),
+    )
+    sec_io = capsys.readouterr()
+    assert code_sec == 1
+    assert "ERROR: secret pattern rejected" in sec_io.err
+    assert synthetic_secret not in sec_io.err
+    assert synthetic_secret not in sec_io.out
+    assert ledger_path.read_bytes() == original_bytes
+
+
+def test_cross_repo_parity_with_contract_digest_without_schema_json(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod = _load_spec_sync()
+    clock = _FakeClock()
+
+    # Case 1: semantic_state / fanout_1_to_n via --spec-meta and --contract-digest
+    state_dir_1 = tmp_path / "state1"
+    prod_repo_1 = tmp_path / "prod1"
+    cons_repo_1 = tmp_path / "cons1"
+    prod_repo_1.mkdir()
+    cons_repo_1.mkdir()
+    digest_1 = "jcs-sha256-v1:" + ("1" * 64)
+
+    prod_meta = tmp_path / "semantic.meta.json"
+    prod_meta.write_text(
+        json.dumps(
+            {
+                "schema_version": "xrepo-spec-meta-v1",
+                "correlation_id": "semantic-sync-01",
+                "role": "producer",
+                "interaction_class": "semantic_state",
+                "topology_mode": "federated",
+                "touched_edges": ["orders-lifecycle"],
+                "depends_on": [],
+                "target_contract_digest": digest_1,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert (
+        mod.main(
+            [
+                "init",
+                "--spec-meta",
+                str(prod_meta),
+                "--mode",
+                "cross-repo",
+                "--participant",
+                "orders-api",
+                "--repo",
+                "acme/orders-api",
+                "--repo-path",
+                str(prod_repo_1),
+                "--branch",
+                "feat/orders-fsm",
+                "--commit-sha",
+                "a1b2c3d4",
+                "--verify-passed",
+                "true",
+                "--review-verdict",
+                "PASS",
+                "--remote-pushed",
+                "true",
+                "--behind-base-commits",
+                "0",
+                "--state-dir",
+                str(state_dir_1),
+            ],
+            deps=_make_deps(mod, clock),
+        )
+        == 0
+    )
+    assert (
+        mod.main(
+            [
+                "update",
+                "--correlation-id",
+                "semantic-sync-01",
+                "--participant",
+                "storefront",
+                "--role",
+                "consumer",
+                "--repo",
+                "acme/storefront",
+                "--repo-path",
+                str(cons_repo_1),
+                "--branch",
+                "feat/storefront-fsm",
+                "--commit-sha",
+                "b2c3d4e5",
+                "--status",
+                "CONSUMER_READY",
+                "--verify-passed",
+                "true",
+                "--review-verdict",
+                "PASS",
+                "--remote-pushed",
+                "true",
+                "--behind-base-commits",
+                "0",
+                "--contract-digest",
+                digest_1,
+                "--touched-edge",
+                "orders-lifecycle",
+                "--state-dir",
+                str(state_dir_1),
+            ],
+            deps=_make_deps(mod, clock),
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    ledger_1 = json.loads((state_dir_1 / "semantic-sync-01.json").read_text(encoding="utf-8"))
+    assert ledger_1["expected_contracts"] == {}
+    assert ledger_1["expected_contract_digest"] == digest_1
+
+    assert (
+        mod.main(
+            ["parity", "--correlation-id", "semantic-sync-01", "--state-dir", str(state_dir_1)],
+            deps=_make_deps(mod, clock),
+        )
+        == 0
+    )
+    assert capsys.readouterr().out.strip() == "PARITY VALID"
+
+    assert (
+        mod.main(
+            [
+                "pr-links",
+                "--correlation-id",
+                "semantic-sync-01",
+                "--participant",
+                "orders-api",
+                "--state-dir",
+                str(state_dir_1),
+            ],
+            deps=_make_deps(mod, clock),
+        )
+        == 0
+    )
+    pr_out_1 = capsys.readouterr().out
+    assert "[UNTRUSTED-LEDGER-DATA]" in pr_out_1
+    assert "feat/storefront-fsm" in pr_out_1
+
+    # Case 2: hybrid participants with --contract-digest and zero contracts/*.schema.json
+    state_dir_2 = tmp_path / "state2"
+    hyb_a = tmp_path / "hyb-a"
+    hyb_b = tmp_path / "hyb-b"
+    hyb_a.mkdir()
+    hyb_b.mkdir()
+    digest_2 = "jcs-sha256-v1:" + ("2" * 64)
+
+    assert (
+        mod.main(
+            [
+                "init",
+                "--correlation-id",
+                "hybrid-sync-01",
+                "--mode",
+                "cross-repo",
+                "--participant",
+                "service-a",
+                "--role",
+                "hybrid",
+                "--repo",
+                "acme/service-a",
+                "--repo-path",
+                str(hyb_a),
+                "--branch",
+                "feat/hyb-a",
+                "--commit-sha",
+                "11223344",
+                "--verify-passed",
+                "true",
+                "--review-verdict",
+                "PASS",
+                "--remote-pushed",
+                "true",
+                "--behind-base-commits",
+                "0",
+                "--contract-digest",
+                digest_2,
+                "--state-dir",
+                str(state_dir_2),
+            ],
+            deps=_make_deps(mod, clock),
+        )
+        == 0
+    )
+    assert (
+        mod.main(
+            [
+                "update",
+                "--correlation-id",
+                "hybrid-sync-01",
+                "--participant",
+                "service-b",
+                "--role",
+                "hybrid",
+                "--repo",
+                "acme/service-b",
+                "--repo-path",
+                str(hyb_b),
+                "--branch",
+                "feat/hyb-b",
+                "--commit-sha",
+                "55667788",
+                "--status",
+                "CONSUMER_READY",
+                "--verify-passed",
+                "true",
+                "--review-verdict",
+                "PASS",
+                "--remote-pushed",
+                "true",
+                "--behind-base-commits",
+                "0",
+                "--contract-digest",
+                digest_2,
+                "--state-dir",
+                str(state_dir_2),
+            ],
+            deps=_make_deps(mod, clock),
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    assert (
+        mod.main(
+            ["parity", "--correlation-id", "hybrid-sync-01", "--state-dir", str(state_dir_2)],
+            deps=_make_deps(mod, clock),
+        )
+        == 0
+    )
+    assert capsys.readouterr().out.strip() == "PARITY VALID"
+    assert (
+        mod.main(
+            [
+                "pr-links",
+                "--correlation-id",
+                "hybrid-sync-01",
+                "--participant",
+                "service-a",
+                "--state-dir",
+                str(state_dir_2),
+            ],
+            deps=_make_deps(mod, clock),
+        )
+        == 0
+    )
+    assert "[UNTRUSTED-LEDGER-DATA]" in capsys.readouterr().out
+
+
+def test_cross_repo_parity_fails_on_contract_digest_mismatch(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod = _load_spec_sync()
+    clock = _FakeClock()
+    state_dir = tmp_path / "state"
+    prod_repo = tmp_path / "prod"
+    cons_repo = tmp_path / "cons"
+    prod_repo.mkdir()
+    cons_repo.mkdir()
+
+    digest_expected = "jcs-sha256-v1:" + ("a" * 64)
+    digest_wrong = "jcs-sha256-v1:" + ("f" * 64)
+
+    assert (
+        mod.main(
+            [
+                "init",
+                "--correlation-id",
+                "digest-mismatch-01",
+                "--mode",
+                "cross-repo",
+                "--participant",
+                "orders-api",
+                "--role",
+                "producer",
+                "--repo",
+                "acme/orders-api",
+                "--repo-path",
+                str(prod_repo),
+                "--branch",
+                "feat/orders-v2",
+                "--commit-sha",
+                "a1b2c3d4",
+                "--verify-passed",
+                "true",
+                "--review-verdict",
+                "PASS",
+                "--remote-pushed",
+                "true",
+                "--behind-base-commits",
+                "0",
+                "--contract-digest",
+                digest_expected,
+                "--state-dir",
+                str(state_dir),
+            ],
+            deps=_make_deps(mod, clock),
+        )
+        == 0
+    )
+    assert (
+        mod.main(
+            [
+                "update",
+                "--correlation-id",
+                "digest-mismatch-01",
+                "--participant",
+                "storefront",
+                "--role",
+                "consumer",
+                "--repo",
+                "acme/storefront",
+                "--repo-path",
+                str(cons_repo),
+                "--branch",
+                "feat/storefront-v2",
+                "--commit-sha",
+                "b2c3d4e5",
+                "--status",
+                "CONSUMER_READY",
+                "--verify-passed",
+                "true",
+                "--review-verdict",
+                "PASS",
+                "--remote-pushed",
+                "true",
+                "--behind-base-commits",
+                "0",
+                "--contract-digest",
+                digest_wrong,
+                "--state-dir",
+                str(state_dir),
+            ],
+            deps=_make_deps(mod, clock),
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    code = mod.main(
+        ["parity", "--correlation-id", "digest-mismatch-01", "--state-dir", str(state_dir)],
+        deps=_make_deps(mod, clock),
+    )
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out.strip() == "PARITY INVALID"
+    assert "storefront" in captured.err
+    assert "target_contract_digest" in captured.err
+
+
+def test_spec_sync_has_no_jcs_or_risk_tier_logic() -> None:
+    source = SCRIPT_PATH.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    defined_funcs = {
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    forbidden_funcs = {
+        "canonicalize_jcs",
+        "jcs_sha256_v1",
+        "evaluate_risk_tier",
+        "risk_tier",
+        "load_json_strict",
+    }
+    assert not (defined_funcs & forbidden_funcs)
+    assert "--risk-tier" not in source
+
+
+def test_spec_meta_rejects_duplicate_keys_and_intermediate_symlink(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod = _load_spec_sync()
+    clock = _FakeClock()
+    state_dir = tmp_path / "state"
+    repo_dir = tmp_path / "repo"
+    nested = repo_dir / "linkdir" / "nested"
+    nested.mkdir(parents=True)
+
+    # 1) Duplicate JSON keys in --spec-meta rejected without creating/corrupting ledger.
+    dup_meta = nested / "dup.meta.json"
+    dup_meta.write_text(
+        '{"correlation_id": "dup-a", "correlation_id": "dup-b", "role": "producer"}\n',
+        encoding="utf-8",
+    )
+    code_dup = mod.main(
+        [
+            "init",
+            "--mode",
+            "cross-repo",
+            "--spec-meta",
+            str(dup_meta),
+            "--participant",
+            "orders-api",
+            "--repo",
+            "acme/orders-api",
+            "--repo-path",
+            str(repo_dir),
+            "--branch",
+            "feat/dup",
+            "--state-dir",
+            str(state_dir),
+        ],
+        deps=_make_deps(mod, clock),
+    )
+    captured_dup = capsys.readouterr()
+    assert code_dup == 1
+    assert "duplicate" in captured_dup.err.lower()
+    assert not state_dir.exists()
+
+    # 2) Intermediate symlink component in relative --spec-meta path rejected.
+    ok_meta = nested / "spec.meta.json"
+    ok_meta.write_text(
+        json.dumps({"correlation_id": "sym-rel-01", "role": "producer"}) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(repo_dir)
+    orig_is_symlink = Path.is_symlink
+
+    def fake_intermediate_symlink(self: Path) -> bool:
+        return self.name == "linkdir" or orig_is_symlink(self)
+
+    monkeypatch.setattr(Path, "is_symlink", fake_intermediate_symlink)
+    code_sym = mod.main(
+        [
+            "init",
+            "--mode",
+            "cross-repo",
+            "--spec-meta",
+            "linkdir/nested/spec.meta.json",
+            "--participant",
+            "orders-api",
+            "--repo",
+            "acme/orders-api",
+            "--repo-path",
+            str(repo_dir),
+            "--branch",
+            "feat/sym",
+            "--state-dir",
+            str(state_dir),
+        ],
+        deps=_make_deps(mod, clock),
+    )
+    monkeypatch.setattr(Path, "is_symlink", orig_is_symlink)
+    captured_sym = capsys.readouterr()
+    assert code_sym == 1
+    assert "symlink" in captured_sym.err.lower()
+    assert not state_dir.exists()
+
+
+def test_cross_repo_status_100_percent_hybrid_ledger(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod = _load_spec_sync()
+    clock = _FakeClock()
+    state_dir = tmp_path / "state"
+    hyb_a = tmp_path / "hyb-a"
+    hyb_b = tmp_path / "hyb-b"
+    hyb_a.mkdir()
+    hyb_b.mkdir()
+    digest = "jcs-sha256-v1:" + ("3" * 64)
+
+    assert (
+        mod.main(
+            [
+                "init",
+                "--correlation-id",
+                "hybrid-status-01",
+                "--mode",
+                "cross-repo",
+                "--participant",
+                "service-a",
+                "--role",
+                "hybrid",
+                "--repo",
+                "acme/service-a",
+                "--repo-path",
+                str(hyb_a),
+                "--branch",
+                "feat/hyb-a",
+                "--verify-passed",
+                "true",
+                "--review-verdict",
+                "PASS",
+                "--contract-digest",
+                digest,
+                "--state-dir",
+                str(state_dir),
+            ],
+            deps=_make_deps(mod, clock),
+        )
+        == 0
+    )
+    assert (
+        mod.main(
+            [
+                "update",
+                "--correlation-id",
+                "hybrid-status-01",
+                "--participant",
+                "service-b",
+                "--role",
+                "hybrid",
+                "--repo",
+                "acme/service-b",
+                "--repo-path",
+                str(hyb_b),
+                "--branch",
+                "feat/hyb-b",
+                "--status",
+                "CONSUMER_READY",
+                "--verify-passed",
+                "true",
+                "--review-verdict",
+                "PASS",
+                "--contract-digest",
+                digest,
+                "--state-dir",
+                str(state_dir),
+            ],
+            deps=_make_deps(mod, clock),
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    code_status = mod.main(
+        ["status", "--correlation-id", "hybrid-status-01", "--state-dir", str(state_dir)],
+        deps=_make_deps(mod, clock),
+    )
+    status_out = capsys.readouterr().out
+    assert code_status == 0
+    assert "global_status: CONSUMER_READY" in status_out
+    assert "awaiting consumer registration" not in status_out
+
+    assert (
+        mod.main(
+            [
+                "update",
+                "--correlation-id",
+                "hybrid-status-01",
+                "--participant",
+                "service-a",
+                "--status",
+                "CONSUMER_READY",
+                "--state-dir",
+                str(state_dir),
+            ],
+            deps=_make_deps(mod, clock),
+        )
+        == 0
+    )
+    capsys.readouterr()
+    code_status_all = mod.main(
+        ["status", "--correlation-id", "hybrid-status-01", "--state-dir", str(state_dir)],
+        deps=_make_deps(mod, clock),
+    )
+    status_all_out = capsys.readouterr().out
+    assert code_status_all == 0
+    assert "global_status: ALL_CONSUMERS_READY" in status_all_out
+    assert "awaiting consumer registration" not in status_all_out

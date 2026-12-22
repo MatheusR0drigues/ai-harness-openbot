@@ -11,6 +11,8 @@ Memória paginada entre sessões: mantenha o **Core State** acima de 40 linhas e
 - **Correlation ID:** <correlation_id ou n/a>
 - **Sync Mode:** cross-repo | same-repo | none
 - **Wave:** <N ou n/a>
+- **Handoff Origem:** <repo>@<digest> (<relpath>) | n/a
+- **Spec Par:** <repo>:<specs/feature> | n/a
 - **Concluído:** <IDs de tarefas, por exemplo 1.1, 1.2>
 - **Em andamento:** <ID da tarefa>
 - **Bloqueios e anti-loop:** <nenhum ou lista com hipóteses descartadas e modelo usado>

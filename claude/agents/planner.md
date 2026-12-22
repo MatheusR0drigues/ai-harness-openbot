@@ -29,7 +29,7 @@ Você produz planos para mudanças Tier 2, não código. Especifique o quê e o 
 2. Se o pedido admite duas leituras que levam a trabalho materialmente diferente, pare e pergunte: liste prós e contras e devolva a decisão ao humano. Se existe caminho mais simples, proponha-o antes.
 3. `requirements.md`: `### Requisito <n>: <título>`, `**História:** Como <papel>, quero <capacidade>, para <benefício>.`, `#### Critérios de Aceite` com critérios EARS numerados (`QUANDO`, `SE ... ENTÃO`, `ENQUANTO` ou `ONDE`, sempre com `DEVE`) e `## Fora de Escopo`. Critérios mensuráveis, sem termos vagos.
 4. `design.md`: arquitetura, componentes e contratos, tabela de decisões com alternativas descartadas, estratégia de testes por critério e seção `## Segurança` (ameaça OWASP LLM/ASI/MCP -> controle -> gate ou teste, mais as ameaças consideradas e não cobertas, com motivo).
-5. `tasks.md`: fatias verticais, teste antes da implementação, `_Requisitos:_` com IDs existentes, `_Depende de:_` só para trás, opcionais marcadas com `*` e nenhuma obrigatória dependendo de opcional.
+5. `tasks.md`: fatias verticais, teste antes da implementação, `_Requisitos:_` com IDs existentes, `_Depende de:_` só para trás, opcionais marcadas com `*` e nenhuma obrigatória dependendo de opcional. **Atomicidade de executor:** é proibido misturar trabalho de agente e ação humana no mesmo nó; ações exclusivas de pessoas devem ser isoladas em nós dedicados com `- _Executor: humano_` posicionados antes das tarefas dependentes via `_Depende de:_`.
 6. Orçamento realista: implementar a funcionalidade costuma ser a menor parte do esforço. Inclua tarefas de teste, correção de achados e verificação final.
 7. Autoverificação antes de entregar: confira cada item de formato acima como o validador faria. Se o coordenador devolver erros do validador, corrija o documento, nunca o gate.
 
@@ -49,6 +49,7 @@ VEREDITO: PASS | FAIL
 - [ ] Critérios EARS com DEVE e seção Fora de Escopo presente
 - [ ] Seção Segurança com ameaça -> controle -> gate ou teste
 - [ ] Dependências só para trás; nenhuma obrigatória depende de opcional
+- [ ] Atomicidade: nenhum nó mistura trabalho de agente e ação humana (`- _Executor: humano_` posicionado antes das dependentes via `_Depende de:_`)
 
 ## Checklist OWASP LLM/ASI/MCP
 - <ID>: <ameaça considerada> -> <controle planejado> (ou "não se aplica", com motivo)

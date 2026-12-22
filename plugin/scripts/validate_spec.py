@@ -53,17 +53,123 @@ Exit code: 0 when every spec is valid, 1 otherwise (usage errors included).
 
 from __future__ import annotations
 
+import hashlib
+import json
+import math
+import os
 import re
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+import tempfile
+import tomllib
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
+from typing import cast
 
 USAGE = "usage: validate_spec.py --all | <spec-dir>"
 SPECS_DIRNAME = "specs"
+SPEC_META_FILENAME = "spec.meta.json"
+SPEC_LOCK_FILENAME = ".spec-lock.json"
+HANDOFF_MAX_TOKENS = 1500
+ECOSYSTEM_INDEX_REL = Path("docs") / "context" / "ecosystem-contracts.md"
+ECOSYSTEM_INDEX_MARKER = "<!-- generated-by: ai-harness -->"
+SCHEMA_VERSION_META = "xrepo-spec-meta-v1"
+SCHEMA_VERSION_LOCK = "xrepo-lock-v1"
 BOM = "\ufeff"
 EXCERPT_CHARS = 100
+
+CORRELATION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+KEBAB_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+JCS_DIGEST_RE = re.compile(r"^jcs-sha256-v1:[0-9a-f]{64}$")
+HANDOFF_DIGEST_RE = re.compile(r"jcs-sha256-v1:[0-9a-f]{64}")
+HANDOFF_ABS_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_])[A-Za-z]:\\"
+    r"|(?<![A-Za-z0-9_.-])(?:/Users/|/home/|/mnt/)"
+    r"|(?<![A-Za-z0-9_.-])~/"
+)
+HANDOFF_ECHOLEAK_RE = re.compile(
+    r"!\[[^\]]*\]\(\s*<?(?:https?:)?//|<(?:script|iframe|img)\b",
+    re.IGNORECASE,
+)
+RFC3339_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$")
+SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+IMMUTABLE_TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
+ABS_WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+RISK_TIER_HOTL = "TIER_1_HOTL"
+RISK_TIER_HITL = "TIER_2_HITL"
+PROTECTED_PATH_PREFIXES = (
+    ".agents/",
+    ".claude/",
+    ".github/workflows/",
+    "harness/",
+    "scripts/harness/",
+)
+PROTECTED_EXACT_PATHS = frozenset(
+    {
+        ".agents",
+        ".claude",
+        ".github/workflows",
+        "harness",
+        "scripts/harness",
+    }
+)
+PROTECTED_BASENAMES = frozenset({".mcp.json", "firestore.rules"})
+
+META_ROLES = frozenset({"producer", "consumer", "hybrid"})
+INTERACTION_CLASSES = frozenset({"api_data", "bidirectional", "semantic_state", "fanout_1_to_n"})
+TOPOLOGY_MODES = frozenset({"federated", "hybrid_control"})
+SECURITY_THREAT_DELTAS = frozenset({"none", "additive", "breaking"})
+WAVE_STAGES = frozenset({"canary", "rollout"})
+SEALED_STAGES = frozenset({"pre_review", "post_merge"})
+MUTABLE_ANCHORS = frozenset({"main", "master", "latest", "head"})
+META_REQUIRED_KEYS = (
+    "schema_version",
+    "correlation_id",
+    "role",
+    "interaction_class",
+    "topology_mode",
+    "touched_edges",
+    "depends_on",
+    "target_contract_digest",
+    "security_threat_delta",
+)
+
+_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("private-key-block", re.compile(r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----")),
+    (
+        "github-token",
+        re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"),
+    ),
+    ("gcp-api-key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    ("provider-token", re.compile(r"\b(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}\b")),
+    ("aws-access-key-id", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    (
+        "bearer-token",
+        re.compile(r"(?<![\w-])(?i:bearer)[ \t]+(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{16,}"),
+    ),
+    (
+        "authorization-header",
+        re.compile(r"(?i)\bauthorization\s*:\s*(?:bearer|basic|token)\s+\S{8,}"),
+    ),
+    (
+        "password-in-url",
+        re.compile(
+            r"\b[a-z][a-z0-9+.\-]{0,31}://[^\s'\"/:@{}<>]{1,256}:[^\s'\"/@{}<>]{1,256}@",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "connection-string-credential",
+        re.compile(
+            r"(?<![\w$])(?:password|pwd|accountkey|sharedaccesskey)\s*=\s*"
+            r"[^;\"'\s(),[\]{}]{6,512}(?=\s*[;\"'])",
+            re.IGNORECASE,
+        ),
+    ),
+)
 
 REQUIREMENT_HEADING = re.compile(
     r"^###\s+(?:Requisito|Requirement)\b[ \t]*(?P<number>\d+)?", re.IGNORECASE
@@ -97,6 +203,13 @@ REQUIREMENTS_REF = re.compile(
 DEPENDS_REF = re.compile(
     r"^\s*(?:-\s+)?_?(?:Depende[ _]de|Depends[ _]on)\s*:\s*(?P<ids>.*?)_?\s*$", re.IGNORECASE
 )
+EXECUTOR_REF = re.compile(r"^\s*(?:-\s+)?_?Executor\s*:\s*(?P<value>.*?)_?\s*$", re.IGNORECASE)
+EXECUTOR_MAP: dict[str, str] = {
+    "humano": "human",
+    "human": "human",
+    "agente": "agent",
+    "agent": "agent",
+}
 ID = re.compile(r"\d+(?:\.\d+)*")
 LEGACY_EXEMPT_SPECS: frozenset[str] = frozenset(
     {
@@ -205,12 +318,28 @@ class Task:
     title: str
     done: bool = False
     optional: bool = False
+    executor: str = "agent"
+    executor_line: int | None = None
+    executor_raw: str | None = None
     requirements: list[Reference] = field(default_factory=lambda: [])
     depends_on: list[Reference] = field(default_factory=lambda: [])
 
     @property
     def parent(self) -> str:
         return self.task_id.rpartition(".")[0]
+
+
+@dataclass(frozen=True, slots=True)
+class RiskPrecondition:
+    id: str
+    passed: bool
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class RiskTierResult:
+    tier: str
+    preconditions: tuple[RiskPrecondition, ...]
 
 
 def iter_lines(text: str) -> Iterator[tuple[int, str, bool]]:
@@ -392,6 +521,13 @@ def parse_tasks(text: str) -> list[Task]:
             current.requirements.extend(Reference(i, number) for i in ID.findall(ref["ids"]))
         elif dep := DEPENDS_REF.match(line):
             current.depends_on.extend(Reference(i, number) for i in ID.findall(dep["ids"]))
+        elif exe := EXECUTOR_REF.match(line):
+            raw_value = exe.group("value").strip()
+            current.executor_line = number
+            current.executor_raw = raw_value
+            normalized = EXECUTOR_MAP.get(raw_value.lower())
+            if normalized is not None:
+                current.executor = normalized
     return tasks
 
 
@@ -439,6 +575,51 @@ def dependency_graph(tasks: Sequence[Task]) -> dict[str, list[str]]:
     return graph
 
 
+def _reachable_mandatory_predecessors(
+    task: Task,
+    first: Mapping[str, Task],
+    children: Mapping[str, Sequence[Task]],
+    is_optional: Callable[[str], str | None],
+) -> list[Task]:
+    """Return reachable incomplete mandatory predecessor tasks for `task` in BFS order."""
+    visited: set[str] = set()
+    queue: list[str] = []
+
+    def enqueue(target_id: str) -> None:
+        if target_id in first and target_id != task.task_id and target_id not in visited:
+            visited.add(target_id)
+            queue.append(target_id)
+
+    curr = task.task_id
+    while curr:
+        ancestor = first.get(curr)
+        if ancestor is not None:
+            for ref in ancestor.depends_on:
+                enqueue(ref.target)
+        curr = curr.rpartition(".")[0]
+
+    q_idx = 0
+    while q_idx < len(queue):
+        dep_id = queue[q_idx]
+        q_idx += 1
+        anc_id = dep_id
+        while anc_id:
+            anc_task = first.get(anc_id)
+            if anc_task is not None:
+                for ref in anc_task.depends_on:
+                    enqueue(ref.target)
+            anc_id = anc_id.rpartition(".")[0]
+        for sub in children.get(dep_id, ()):
+            if is_optional(sub.task_id) is None:
+                enqueue(sub.task_id)
+
+    return [
+        first[pred_id]
+        for pred_id in queue
+        if not first[pred_id].done and is_optional(pred_id) is None
+    ]
+
+
 def validate_tasks_text(
     text: str, requirement_ids: set[str] | None = None, path: str = "tasks.md"
 ) -> list[str]:
@@ -468,10 +649,21 @@ def validate_tasks_text(
             task_id = task_id.rpartition(".")[0]
         return None
 
+    children: dict[str, list[Task]] = {}
+    for candidate in first.values():
+        if candidate.parent in first:
+            children.setdefault(candidate.parent, []).append(candidate)
+
     for index, task in enumerate(tasks):
         name = f"task {task.task_id}"
         if task.parent and task.parent not in first:
             problems.append(f"{path}:{task.line}: {name}: parent task {task.parent} is missing")
+        if task.executor_raw is not None and task.executor_raw.lower() not in EXECUTOR_MAP:
+            line_no = task.executor_line if task.executor_line is not None else task.line
+            problems.append(
+                f"{path}:{line_no}: {name}: invalid executor '{task.executor_raw}'; "
+                "expected humano, human, agente or agent"
+            )
         for ref in task.depends_on:
             where, dep = f"{path}:{ref.line}: {name}", ref.target
             if dep == task.task_id:
@@ -488,6 +680,12 @@ def validate_tasks_text(
                 problems.append(
                     f"{where}: mandatory task depends on optional task {dep}{via}; drop the "
                     f"dependency, make {dep} mandatory or mark {task.task_id} optional with `*`"
+                )
+        if task.done:
+            for pred in _reachable_mandatory_predecessors(task, first, children, optional_marker):
+                problems.append(
+                    f"{path}:{task.line}: {name}: completed task depends on incomplete "
+                    f"mandatory task {pred.task_id} (executor={pred.executor})"
                 )
         if requirement_ids is not None:
             problems.extend(
@@ -507,6 +705,1136 @@ def validate_tasks_text(
 def read_document(path: Path) -> str:
     # utf-8-sig strips a BOM (Windows editors / PowerShell 5 add one) that would hide line 1.
     return path.read_text(encoding="utf-8-sig")
+
+
+def load_json_strict(text: str, path: str = "<json>") -> object:
+    """Parse JSON rejecting duplicate keys and non-finite constants (NaN/Infinity)."""
+
+    def _reject_duplicates(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        obj: dict[str, object] = {}
+        for key, val in pairs:
+            if key in obj:
+                raise ValueError(f"{path}: duplicate JSON key {key!r}")
+            obj[key] = val
+        return obj
+
+    def _reject_constant(token: str) -> object:
+        raise ValueError(f"{path}: non-finite JSON constant {token!r}")
+
+    return cast(
+        object,
+        json.loads(
+            text.removeprefix(BOM),
+            object_pairs_hook=_reject_duplicates,
+            parse_constant=_reject_constant,
+        ),
+    )
+
+
+def canonicalize_jcs(value: object) -> str:
+    """Serialize a JSON value into deterministic canonical JSON (UTF-16 key sort, LF)."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"cannot canonicalize non-finite float: {value!r}")
+        if value == 0.0:
+            return "0"
+        if value.is_integer() and abs(value) < 1e21:
+            return str(int(value))
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
+    if isinstance(value, str):
+        normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+        return json.dumps(normalized, ensure_ascii=False)
+    if isinstance(value, (list, tuple)):
+        items = cast(Sequence[object], value)
+        return "[" + ",".join(canonicalize_jcs(item) for item in items) + "]"
+    if isinstance(value, Mapping):
+        mapping = cast(Mapping[object, object], value)
+        str_items: list[tuple[str, object]] = []
+        for raw_key, raw_val in mapping.items():
+            if not isinstance(raw_key, str):
+                raise TypeError(f"JCS object keys must be str, got {type(raw_key).__name__}")
+            str_items.append((raw_key, raw_val))
+        str_items.sort(key=lambda kv: kv[0].encode("utf-16-be"))
+        parts = [f"{canonicalize_jcs(k)}:{canonicalize_jcs(v)}" for k, v in str_items]
+        return "{" + ",".join(parts) + "}"
+    raise TypeError(f"Unsupported type for JCS canonicalization: {type(value).__name__}")
+
+
+def jcs_sha256_v1(value: object) -> str:
+    """Compute the `jcs-sha256-v1:<64-hex>` canonical digest of a JSON value."""
+    canonical = canonicalize_jcs(value)
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return f"jcs-sha256-v1:{digest}"
+
+
+def _scan_secrets(text: str, where: str) -> list[str]:
+    problems: list[str] = []
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        for rule_name, pattern in _SECRET_PATTERNS:
+            if pattern.search(line):
+                problems.append(f"{where}:{line_no}: secret pattern detected ({rule_name})")
+                break
+    return problems
+
+
+def _has_symlink_between(root: Path, target: Path) -> bool:
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        return target.is_symlink() or os.path.islink(target)
+    current = root
+    for part in rel.parts:
+        current = current / part
+        if current.is_symlink() or os.path.islink(current):
+            return True
+    return False
+
+
+def _validate_rel_posix_path(raw: object, root: Path, *, check_disk: bool = False) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return "must be a non-empty relative POSIX path"
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        return "control characters are not allowed in path"
+    if raw != raw.strip():
+        return f"leading or trailing whitespace is not allowed in path `{raw}`"
+    if "\\" in raw:
+        return f"backslash is not allowed in path `{raw}`"
+    if raw == "~" or raw.startswith("/") or raw.startswith("~/") or ABS_WIN_DRIVE_RE.match(raw):
+        return f"absolute path is not allowed `{raw}`"
+    parts = raw.split("/")
+    if any(part in ("", ".", "..") or part.endswith((".", " ")) for part in parts):
+        return f"path traversal or invalid segment in `{raw}`"
+    current = root
+    for part in parts:
+        current = current / part
+        if current.is_symlink() or os.path.islink(current):
+            return f"symlinked path component in `{raw}`"
+    try:
+        resolved = (root / raw).resolve()
+        resolved.relative_to(root.resolve())
+    except (OSError, ValueError):
+        return f"path `{raw}` escapes repository root"
+    if check_disk and not resolved.is_file():
+        return f"referenced file `{raw}` does not exist"
+    return None
+
+
+def _validate_safe_identifier(raw: object, field_name: str) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return f"invalid `{field_name}`; expected non-empty string"
+    if "\\" in raw or "/" in raw or ".." in raw or ABS_WIN_DRIVE_RE.match(raw):
+        return f"unsafe `{field_name}` `{raw}`"
+    return None
+
+
+def _validate_anchor_ref(anchor_ref: object) -> str | None:
+    if not isinstance(anchor_ref, str) or not anchor_ref or anchor_ref != anchor_ref.strip():
+        return "invalid `anchor_ref`; expected non-empty string without surrounding whitespace"
+    if any(ch.isspace() for ch in anchor_ref):
+        return "invalid `anchor_ref`; whitespace is not allowed"
+    if (
+        ".." in anchor_ref
+        or "\\" in anchor_ref
+        or anchor_ref.startswith("/")
+        or ABS_WIN_DRIVE_RE.match(anchor_ref)
+    ):
+        return f"unsafe `anchor_ref` `{anchor_ref}`"
+    lowered = anchor_ref.lower()
+    if lowered in MUTABLE_ANCHORS or lowered.startswith(("refs/heads/", "origin/")):
+        return f"mutable `anchor_ref` `{anchor_ref}` is not allowed"
+    if SHA40_RE.fullmatch(anchor_ref) is not None:
+        return None
+    if IMMUTABLE_TAG_RE.fullmatch(anchor_ref) is not None:
+        return None
+    return f"invalid `anchor_ref` `{anchor_ref}`; expected 40-hex commit SHA or immutable tag"
+
+
+def _validate_depends_on_graph(
+    depends_on: object,
+    touched_edges: Sequence[str],
+    correlation_id: str | None,
+    where: str,
+) -> list[str]:
+    if not isinstance(depends_on, list):
+        return [f"{where}: `depends_on` must be a list"]
+    problems: list[str] = []
+    graph: dict[str, list[str]] = {edge: [] for edge in touched_edges}
+    if correlation_id:
+        graph.setdefault(correlation_id, [])
+    for idx, raw_item in enumerate(cast(list[object], depends_on)):
+        item_where = f"{where}: depends_on[{idx}]"
+        if isinstance(raw_item, str):
+            err = _validate_safe_identifier(raw_item, "depends_on item")
+            if err is not None:
+                problems.append(f"{item_where}: {err}")
+                continue
+            for edge in touched_edges:
+                graph.setdefault(edge, []).append(raw_item)
+            if correlation_id and raw_item == correlation_id:
+                graph.setdefault(correlation_id, []).append(raw_item)
+            graph.setdefault(raw_item, [])
+        elif isinstance(raw_item, dict):
+            obj = cast(dict[str, object], raw_item)
+            if "from" in obj or "to" in obj or "source" in obj or "target" in obj:
+                src = obj.get("from", obj.get("source"))
+                dst = obj.get("to", obj.get("target"))
+                src_err = _validate_safe_identifier(src, "from")
+                dst_err = _validate_safe_identifier(dst, "to")
+                if src_err is not None or dst_err is not None:
+                    problems.append(f"{item_where}: {src_err or dst_err}")
+                    continue
+                src_s = cast(str, src)
+                dst_s = cast(str, dst)
+                graph.setdefault(src_s, []).append(dst_s)
+                graph.setdefault(dst_s, [])
+            elif "depends_on" in obj:
+                node = obj.get("id", obj.get("node", obj.get("edge", obj.get("name"))))
+                node_err = _validate_safe_identifier(node, "node")
+                deps_raw = obj.get("depends_on")
+                if node_err is not None or not isinstance(deps_raw, list):
+                    problems.append(f"{item_where}: expected node id and `depends_on` list")
+                    continue
+                node_s = cast(str, node)
+                graph.setdefault(node_s, [])
+                for dep in cast(list[object], deps_raw):
+                    dep_err = _validate_safe_identifier(dep, "depends_on")
+                    if dep_err is not None:
+                        problems.append(f"{item_where}: {dep_err}")
+                        continue
+                    dep_s = cast(str, dep)
+                    graph[node_s].append(dep_s)
+                    graph.setdefault(dep_s, [])
+            else:
+                problems.append(
+                    f"{item_where}: object must declare `from`/`to` or `id`/`depends_on`"
+                )
+        else:
+            problems.append(f"{item_where}: must be a string or dependency object")
+    if cycle := find_cycle(graph):
+        problems.append(f"{where}: dependency cycle in `depends_on`: {' -> '.join(cycle)}")
+    return problems
+
+
+def _read_checked_json_file(
+    path: Path, root: Path, where: str
+) -> tuple[list[str], dict[str, object] | None]:
+    if _has_symlink_between(root, path):
+        return [f"{where}: symlinked file is not allowed"], None
+    try:
+        resolved = path.resolve()
+        resolved.relative_to(root.resolve())
+    except (OSError, ValueError):
+        return [f"{where}: path escapes repository root"], None
+    if not resolved.is_file():
+        return [f"{where}: must be a regular file"], None
+    try:
+        raw_text = read_document(resolved)
+    except (OSError, UnicodeDecodeError):
+        return [f"{where}: not valid UTF-8 text; save it as UTF-8"], None
+    if secret_problems := _scan_secrets(raw_text, where):
+        return secret_problems, None
+    try:
+        parsed = load_json_strict(raw_text, where)
+    except (ValueError, json.JSONDecodeError) as exc:
+        return [str(exc)], None
+    if not isinstance(parsed, dict):
+        return [f"{where}: root JSON value must be an object"], None
+    return [], cast(dict[str, object], parsed)
+
+
+def validate_spec_lock(
+    root: Path, lock_path: Path | None = None
+) -> tuple[list[str], dict[str, object] | None]:
+    """Validate `.spec-lock.json` under `root` when present."""
+    target = (root / SPEC_LOCK_FILENAME) if lock_path is None else lock_path
+    where = display(target, root)
+    if target.is_symlink() or os.path.islink(target):
+        return [f"{where}: symlinked `.spec-lock.json` is not allowed"], None
+    if not target.exists():
+        return [], None
+    problems, obj = _read_checked_json_file(target, root, where)
+    if problems or obj is None:
+        return problems, None
+
+    found: list[str] = []
+    if obj.get("schema_version") != SCHEMA_VERSION_LOCK:
+        found.append(f"{where}: `schema_version` must be `{SCHEMA_VERSION_LOCK}`")
+    raw_edges = obj.get("edges")
+    if not isinstance(raw_edges, dict):
+        found.append(f"{where}: `edges` must be a JSON object")
+        return found, obj
+    edges = cast(dict[str, object], raw_edges)
+    for edge_name, raw_entry in edges.items():
+        if not edge_name or KEBAB_RE.fullmatch(edge_name) is None:
+            found.append(f"{where}: invalid edge key `{edge_name}` (expected kebab-case)")
+        if not isinstance(raw_entry, dict):
+            found.append(f"{where}: edge `{edge_name}` must be a JSON object")
+            continue
+        entry = cast(dict[str, object], raw_entry)
+        edge_where = f"{where}: edge `{edge_name}`"
+        if owner_err := _validate_safe_identifier(entry.get("owner_repo"), "owner_repo"):
+            found.append(f"{edge_where}: {owner_err}")
+        ic = entry.get("interaction_class")
+        if not isinstance(ic, str) or ic not in INTERACTION_CLASSES:
+            found.append(f"{edge_where}: invalid `interaction_class`")
+        digest = entry.get("contract_digest")
+        if not isinstance(digest, str) or JCS_DIGEST_RE.fullmatch(digest) is None:
+            found.append(f"{edge_where}: invalid `contract_digest`")
+        stage = entry.get("sealed_stage")
+        if not isinstance(stage, str) or stage not in SEALED_STAGES:
+            found.append(f"{edge_where}: invalid `sealed_stage`")
+        updated_at = entry.get("updated_at")
+        if not isinstance(updated_at, str) or RFC3339_UTC_RE.fullmatch(updated_at) is None:
+            found.append(f"{edge_where}: invalid `updated_at` (expected RFC 3339 UTC)")
+        else:
+            try:
+                datetime.fromisoformat(updated_at)
+            except ValueError:
+                found.append(f"{edge_where}: invalid `updated_at` timestamp")
+        anchor_ref = entry.get("anchor_ref")
+        if anchor_ref is not None:
+            if anchor_err := _validate_anchor_ref(anchor_ref):
+                found.append(f"{edge_where}: {anchor_err}")
+        elif stage == "post_merge":
+            found.append(f"{edge_where}: missing `anchor_ref` for `post_merge`")
+        for key, val in entry.items():
+            if key.endswith(("_path", "_paths")):
+                paths_to_check = cast(list[object], val) if isinstance(val, list) else [val]
+                for p in paths_to_check:
+                    if p_err := _validate_rel_posix_path(p, root, check_disk=False):
+                        found.append(f"{edge_where}.{key}: {p_err}")
+    return found, obj
+
+
+def validate_spec_meta(
+    spec_dir: Path, root: Path, label: str
+) -> tuple[list[str], dict[str, object] | None]:
+    """Validate `specs/<feature>/spec.meta.json` when present."""
+    meta_path = spec_dir / SPEC_META_FILENAME
+    where = f"{label}/{SPEC_META_FILENAME}"
+    if meta_path.is_symlink() or os.path.islink(meta_path) or _has_symlink_between(root, meta_path):
+        return [f"{where}: symlinked `{SPEC_META_FILENAME}` or parent is not allowed"], None
+    if not meta_path.exists():
+        return [], None
+    problems, obj = _read_checked_json_file(meta_path, root, where)
+    if problems or obj is None:
+        return problems, None
+
+    found: list[str] = []
+    for req_key in META_REQUIRED_KEYS:
+        if req_key not in obj:
+            found.append(f"{where}: missing required field `{req_key}`")
+
+    if "schema_version" in obj and obj.get("schema_version") != SCHEMA_VERSION_META:
+        found.append(f"{where}: `schema_version` must be `{SCHEMA_VERSION_META}`")
+
+    corr_id: str | None = None
+    if "correlation_id" in obj:
+        raw_corr = obj["correlation_id"]
+        if not isinstance(raw_corr, str) or CORRELATION_ID_RE.fullmatch(raw_corr) is None:
+            found.append(f"{where}: invalid `correlation_id`")
+        else:
+            corr_id = raw_corr
+
+    if "role" in obj:
+        role = obj["role"]
+        if not isinstance(role, str) or role not in META_ROLES:
+            found.append(f"{where}: invalid `role` (expected producer, consumer or hybrid)")
+
+    ic: str | None = None
+    if "interaction_class" in obj:
+        raw_ic = obj["interaction_class"]
+        if not isinstance(raw_ic, str) or raw_ic not in INTERACTION_CLASSES:
+            found.append(f"{where}: invalid `interaction_class`")
+        else:
+            ic = raw_ic
+
+    if "topology_mode" in obj:
+        topo = obj["topology_mode"]
+        if not isinstance(topo, str) or topo not in TOPOLOGY_MODES:
+            found.append(f"{where}: invalid `topology_mode`")
+
+    touched_edges: list[str] = []
+    if "touched_edges" in obj:
+        raw_touched = obj["touched_edges"]
+        if not isinstance(raw_touched, list) or not raw_touched:
+            found.append(f"{where}: `touched_edges` must be a non-empty list")
+        else:
+            for item in cast(list[object], raw_touched):
+                if not isinstance(item, str) or KEBAB_RE.fullmatch(item) is None:
+                    found.append(f"{where}: invalid edge `{item!r}` in `touched_edges`")
+                else:
+                    touched_edges.append(item)
+
+    if "depends_on" in obj:
+        found.extend(_validate_depends_on_graph(obj["depends_on"], touched_edges, corr_id, where))
+
+    target_digest: str | None = None
+    if "target_contract_digest" in obj:
+        raw_digest = obj["target_contract_digest"]
+        if not isinstance(raw_digest, str) or JCS_DIGEST_RE.fullmatch(raw_digest) is None:
+            found.append(f"{where}: invalid `target_contract_digest`")
+        else:
+            target_digest = raw_digest
+
+    if "security_threat_delta" in obj:
+        delta = obj["security_threat_delta"]
+        if not isinstance(delta, str) or delta not in SECURITY_THREAT_DELTAS:
+            found.append(f"{where}: invalid `security_threat_delta`")
+
+    if "base_contract_digest" in obj and obj["base_contract_digest"] is not None:
+        base_digest = obj["base_contract_digest"]
+        if not isinstance(base_digest, str) or JCS_DIGEST_RE.fullmatch(base_digest) is None:
+            found.append(f"{where}: invalid `base_contract_digest`")
+
+    if (
+        "owner_repo" in obj
+        and obj["owner_repo"] is not None
+        and (owner_err := _validate_safe_identifier(obj["owner_repo"], "owner_repo"))
+    ):
+        found.append(f"{where}: {owner_err}")
+
+    for path_key, check_disk in (("handoff_path", False), ("semantic_contract_path", True)):
+        if (
+            path_key in obj
+            and obj[path_key] is not None
+            and (p_err := _validate_rel_posix_path(obj[path_key], root, check_disk=check_disk))
+        ):
+            found.append(f"{where}: `{path_key}`: {p_err}")
+
+    if "affected_paths" in obj and obj["affected_paths"] is not None:
+        raw_affected = obj["affected_paths"]
+        if not isinstance(raw_affected, list):
+            found.append(f"{where}: `affected_paths` must be a list of relative POSIX paths")
+        else:
+            for item in cast(list[object], raw_affected):
+                if p_err := _validate_rel_posix_path(item, root, check_disk=False):
+                    found.append(f"{where}: `affected_paths`: {p_err}")
+
+    if ic == "bidirectional":
+        rb = obj.get("rollback_order")
+        if not isinstance(rb, list) or not rb:
+            found.append(f"{where}: `bidirectional` requires non-empty `rollback_order`")
+        else:
+            for item in cast(list[object], rb):
+                if not isinstance(item, str) or KEBAB_RE.fullmatch(item) is None:
+                    found.append(f"{where}: invalid kebab-case item `{item!r}` in `rollback_order`")
+
+    elif ic == "fanout_1_to_n":
+        profile = obj.get("conformance_profile")
+        if not isinstance(profile, str) or KEBAB_RE.fullmatch(profile) is None:
+            found.append(
+                f"{where}: `fanout_1_to_n` requires non-empty kebab-case `conformance_profile`"
+            )
+        stage = obj.get("wave_stage")
+        if not isinstance(stage, str) or stage not in WAVE_STAGES:
+            found.append(f"{where}: `fanout_1_to_n` requires `wave_stage` in {{canary, rollout}}")
+        elif stage == "rollout":
+            canary = obj.get("canary_digest")
+            if not isinstance(canary, str) or JCS_DIGEST_RE.fullmatch(canary) is None:
+                found.append(f"{where}: `wave_stage == rollout` requires valid `canary_digest`")
+        if "canary_digest" in obj and obj["canary_digest"] is not None and stage != "rollout":
+            canary = obj["canary_digest"]
+            if not isinstance(canary, str) or JCS_DIGEST_RE.fullmatch(canary) is None:
+                found.append(f"{where}: invalid `canary_digest`")
+
+    elif ic == "semantic_state":
+        sem_obj: dict[str, object] | None = None
+        if "semantic_contract" in obj and obj["semantic_contract"] is not None:
+            if not isinstance(obj["semantic_contract"], dict):
+                found.append(f"{where}: `semantic_contract` must be a JSON object")
+            else:
+                sem_obj = cast(dict[str, object], obj["semantic_contract"])
+        elif "semantic_contract_path" in obj and obj["semantic_contract_path"] is not None:
+            sem_rel = obj["semantic_contract_path"]
+            if isinstance(sem_rel, str) and (
+                _validate_rel_posix_path(sem_rel, root, check_disk=True) is None
+            ):
+                sem_problems, sem_loaded = _read_checked_json_file(
+                    root / sem_rel, root, f"{where} ({sem_rel})"
+                )
+                found.extend(sem_problems)
+                sem_obj = sem_loaded
+        else:
+            found.append(
+                f"{where}: `semantic_state` requires `semantic_contract` "
+                "or `semantic_contract_path`"
+            )
+
+        if sem_obj is not None:
+            odcs = sem_obj.get("odcs_lite")
+            if not isinstance(odcs, dict) or not odcs:
+                found.append(f"{where}: `semantic_state` requires non-empty `odcs_lite` object")
+            states = sem_obj.get("states")
+            enums = sem_obj.get("enums")
+            has_states = (isinstance(states, list) and len(cast(list[object], states)) > 0) or (
+                isinstance(states, dict) and len(cast(dict[str, object], states)) > 0
+            )
+            has_enums = (isinstance(enums, list) and len(cast(list[object], enums)) > 0) or (
+                isinstance(enums, dict) and len(cast(dict[str, object], enums)) > 0
+            )
+            if not has_states and not has_enums:
+                found.append(f"{where}: `semantic_state` requires non-empty `states` or `enums`")
+            scenarios = sem_obj.get("approved_scenarios")
+            if not isinstance(scenarios, list) or not scenarios:
+                found.append(
+                    f"{where}: `semantic_state` requires non-empty `approved_scenarios` list"
+                )
+            elif target_digest is not None:
+                actual_digest = jcs_sha256_v1(sem_obj)
+                if actual_digest != target_digest:
+                    found.append(
+                        f"{where}: `target_contract_digest` ({target_digest}) does not match "
+                        f"semantic contract digest ({actual_digest})"
+                    )
+
+    return found, obj
+
+
+def _check_stale_base_digest(
+    meta_obj: Mapping[str, object],
+    lock_obj: Mapping[str, object],
+    where: str,
+) -> list[str]:
+    base_digest = meta_obj.get("base_contract_digest")
+    if not isinstance(base_digest, str) or not base_digest:
+        return []
+    raw_edges = lock_obj.get("edges")
+    raw_touched = meta_obj.get("touched_edges")
+    if not isinstance(raw_edges, dict) or not isinstance(raw_touched, list):
+        return []
+    edges = cast(dict[str, object], raw_edges)
+    problems: list[str] = []
+    for edge in cast(list[object], raw_touched):
+        if not isinstance(edge, str) or edge not in edges:
+            continue
+        raw_entry = edges[edge]
+        if not isinstance(raw_entry, dict):
+            continue
+        locked = cast(dict[str, object], raw_entry).get("contract_digest")
+        if isinstance(locked, str) and locked != base_digest:
+            problems.append(
+                f"{where}: stale base_contract_digest for edge '{edge}' "
+                f"(lock has {locked}, spec declares {base_digest})"
+            )
+    return problems
+
+
+def _read_ecosystem_from_harness_toml(root: Path) -> dict[str, object]:
+    toml_path = root / "harness.toml"
+    if not toml_path.is_file() or toml_path.is_symlink() or os.path.islink(toml_path):
+        return {}
+    try:
+        data = tomllib.loads(read_document(toml_path))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return {}
+    eco = data.get("ecosystem")
+    return cast(dict[str, object], eco) if isinstance(eco, dict) else {}
+
+
+def _atomic_write_lf(target: Path, text: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent)
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(normalized)
+        os.replace(tmp_path, target)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink()
+        raise
+
+
+def seal_lock(
+    spec_dir: Path,
+    anchor_ref: str,
+    *,
+    root: Path,
+    lock_file: Path | None = None,
+    updated_at: str | None = None,
+) -> tuple[int, str]:
+    """Seal post-merge `.spec-lock.json` entries for `spec_dir`."""
+    if not spec_dir.is_dir():
+        return 1, f"SPEC INVALID: {display(spec_dir, root)} does not exist"
+    label = display(spec_dir, root)
+    meta_problems, meta_obj = validate_spec_meta(spec_dir, root, label)
+    if meta_problems or meta_obj is None:
+        detail = (
+            "; ".join(meta_problems) if meta_problems else f"{label}: missing {SPEC_META_FILENAME}"
+        )
+        return 1, f"SEAL FAILED: {detail}"
+
+    if anchor_err := _validate_anchor_ref(anchor_ref):
+        return 1, f"SEAL FAILED: {anchor_err}"
+
+    if updated_at is None:
+        effective_updated_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    else:
+        if RFC3339_UTC_RE.fullmatch(updated_at) is None:
+            return 1, "SEAL FAILED: invalid --updated-at (expected RFC 3339 UTC)"
+        try:
+            datetime.fromisoformat(updated_at)
+        except ValueError:
+            return 1, "SEAL FAILED: invalid --updated-at timestamp"
+        effective_updated_at = updated_at
+
+    if lock_file is not None:
+        if (
+            lock_file.is_symlink()
+            or os.path.islink(lock_file)
+            or _has_symlink_between(root, lock_file)
+        ):
+            return 1, "SEAL FAILED: symlinked lock file is not allowed"
+        try:
+            lock_file.resolve().relative_to(root.resolve())
+        except (OSError, ValueError):
+            return 1, "SEAL FAILED: lock file escapes repository root"
+        target_lock = lock_file
+    else:
+        target_lock = root / SPEC_LOCK_FILENAME
+        if (
+            target_lock.is_symlink()
+            or os.path.islink(target_lock)
+            or _has_symlink_between(root, target_lock)
+        ):
+            return 1, "SEAL FAILED: symlinked lock file is not allowed"
+
+    existing_edges: dict[str, object] = {}
+    if target_lock.exists() or target_lock.is_symlink() or os.path.islink(target_lock):
+        lock_problems, existing_lock = validate_spec_lock(root, target_lock)
+        if lock_problems or existing_lock is None:
+            return 1, f"SEAL FAILED: {'; '.join(lock_problems)}"
+        stale = _check_stale_base_digest(meta_obj, existing_lock, f"{label}/{SPEC_META_FILENAME}")
+        if stale:
+            return 1, f"SEAL FAILED: {'; '.join(stale)}"
+        raw_edges = existing_lock.get("edges")
+        if isinstance(raw_edges, dict):
+            existing_edges = dict(cast(dict[str, object], raw_edges))
+
+    eco = _read_ecosystem_from_harness_toml(root)
+    eco_name = eco.get("name")
+    meta_owner = meta_obj.get("owner_repo")
+    if isinstance(eco_name, str) and eco_name.strip():
+        owner_repo = eco_name.strip()
+    elif isinstance(meta_owner, str) and meta_owner.strip():
+        owner_repo = meta_owner.strip()
+    else:
+        owner_repo = spec_dir.name
+
+    touched = cast(list[str], meta_obj["touched_edges"])
+    ic = cast(str, meta_obj["interaction_class"])
+    digest = cast(str, meta_obj["target_contract_digest"])
+    for edge in touched:
+        existing_edges[edge] = {
+            "owner_repo": owner_repo,
+            "interaction_class": ic,
+            "contract_digest": digest,
+            "anchor_ref": anchor_ref,
+            "sealed_stage": "post_merge",
+            "updated_at": effective_updated_at,
+        }
+
+    lock_payload: dict[str, object] = {
+        "schema_version": SCHEMA_VERSION_LOCK,
+        "edges": {k: existing_edges[k] for k in sorted(existing_edges)},
+    }
+    if _has_symlink_between(root, target_lock):
+        return 1, "SEAL FAILED: symlinked lock file is not allowed"
+    _atomic_write_lf(target_lock, json.dumps(lock_payload, indent=2, ensure_ascii=False) + "\n")
+    return (
+        0,
+        f"LOCK SEALED: {display(target_lock, root)} ({len(touched)} edge(s), anchor={anchor_ref})",
+    )
+
+
+def render_ecosystem_index(root: Path) -> str:
+    """Project deterministic `docs/context/ecosystem-contracts.md` from [ecosystem] + lock."""
+    eco = _read_ecosystem_from_harness_toml(root)
+    lines: list[str] = [
+        ECOSYSTEM_INDEX_MARKER,
+        "# Ecosystem Contracts Index",
+        "",
+        "> Generated automatically from `harness.toml` (`[ecosystem]`) and `.spec-lock.json`. "
+        "Do not edit manually; run `python scripts/harness/validate_spec.py "
+        "--render-ecosystem-index --write`.",
+        "",
+        "## Topology",
+        "",
+    ]
+    if eco:
+        for key in (
+            "name",
+            "role",
+            "control_repo",
+            "peers",
+            "owned_edges",
+            "consumed_edges",
+            "communicates_with",
+            "conformance_profiles",
+            "contracts",
+        ):
+            if key not in eco:
+                continue
+            val = eco[key]
+            if isinstance(val, list):
+                items = ", ".join(f"`{x}`" for x in cast(list[object], val)) or "_none_"
+                lines.append(f"- **{key}:** {items}")
+            else:
+                lines.append(f"- **{key}:** `{val}`")
+    else:
+        lines.append("- _No `[ecosystem]` configuration found in `harness.toml`._")
+
+    lines.extend(["", "## Sealed Edges", ""])
+    lock_problems, lock_obj = validate_spec_lock(root)
+    raw_edges = lock_obj.get("edges") if (not lock_problems and lock_obj is not None) else None
+    if isinstance(raw_edges, dict) and raw_edges:
+        lines.extend(
+            [
+                "| Edge | Owner Repo | Class | Contract Digest | Stage | Anchor | Updated At |",
+                "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+            ]
+        )
+        edges = cast(dict[str, object], raw_edges)
+        for edge_name in sorted(edges):
+            raw_entry = edges[edge_name]
+            if not isinstance(raw_entry, dict):
+                continue
+            entry = cast(dict[str, object], raw_entry)
+            anchor = entry.get("anchor_ref") or "-"
+            lines.append(
+                f"| `{edge_name}` | `{entry.get('owner_repo', '')}` | "
+                f"`{entry.get('interaction_class', '')}` | "
+                f"`{entry.get('contract_digest', '')}` | "
+                f"`{entry.get('sealed_stage', '')}` | `{anchor}` | "
+                f"`{entry.get('updated_at', '')}` |"
+            )
+    else:
+        lines.append("_No sealed edges in `.spec-lock.json`._")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def validate_ecosystem_index(root: Path) -> list[str]:
+    """Fail if `docs/context/ecosystem-contracts.md` has the generated marker and drifted."""
+    index_path = root / ECOSYSTEM_INDEX_REL
+    rel = ECOSYSTEM_INDEX_REL.as_posix()
+    if (
+        index_path.is_symlink()
+        or os.path.islink(index_path)
+        or _has_symlink_between(root, index_path)
+    ):
+        return [f"{rel}: symlinked ecosystem index is not allowed"]
+    if not index_path.exists():
+        return []
+    try:
+        index_path.resolve().relative_to(root.resolve())
+    except (OSError, ValueError):
+        return [f"{rel}: path escapes repository root"]
+    if not index_path.is_file():
+        return [f"{rel}: must be a regular file"]
+    try:
+        raw_text = read_document(index_path)
+    except (OSError, UnicodeDecodeError):
+        return [f"{rel}: not valid UTF-8 text; save it as UTF-8"]
+    if ECOSYSTEM_INDEX_MARKER not in raw_text:
+        return []
+    normalized = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+    expected = render_ecosystem_index(root)
+    if normalized != expected:
+        return [
+            f"{rel}: generated ecosystem index is out of sync (manual edit or drift detected); "
+            "regenerate automatically with `python scripts/harness/validate_spec.py "
+            "--render-ecosystem-index --write` without manual edits"
+        ]
+    return []
+
+
+def estimate_tokens(text: str) -> int:
+    """Deterministic token estimate (D4) for Handoff Brief budget enforcement."""
+    norm = text.replace("\r\n", "\n").replace("\r", "\n")
+    if not norm:
+        return 0
+    return max((len(norm) + 3) // 4, math.ceil(len(norm.split()) * 1.35))
+
+
+def _check_handoff_text(text: str, expected_digest: str, label: str) -> list[str]:
+    problems: list[str] = []
+    tokens = estimate_tokens(text)
+    if tokens > HANDOFF_MAX_TOKENS:
+        problems.append(
+            f"{label}: handoff exceeds {HANDOFF_MAX_TOKENS} token limit (estimated {tokens} tokens)"
+        )
+
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        if HANDOFF_ABS_PATH_RE.search(line):
+            problems.append(f"{label}:{line_no}: local absolute path is not allowed in handoff")
+        for rule_name, pattern in _SECRET_PATTERNS:
+            if pattern.search(line):
+                problems.append(f"{label}:{line_no}: secret pattern detected ({rule_name})")
+                break
+        if HANDOFF_ECHOLEAK_RE.search(line):
+            problems.append(f"{label}:{line_no}: active EchoLeak markup is not allowed in handoff")
+
+    if expected_digest:
+        found_digests = HANDOFF_DIGEST_RE.findall(text)
+        if not found_digests:
+            problems.append(f"{label}: missing `target_contract_digest` ({expected_digest})")
+        elif any(digest != expected_digest for digest in found_digests):
+            problems.append(
+                f"{label}: contract digest mismatch with `{SPEC_META_FILENAME}` "
+                f"(expected {expected_digest})"
+            )
+    return problems
+
+
+def validate_handoff_file(path: Path, expected_digest: str, label: str) -> list[str]:
+    """Validate one `handoff-<target_repo>.md` against digest, size and safety rules."""
+    if path.is_symlink() or os.path.islink(path):
+        return [f"{label}: symlinked handoff file is not allowed"]
+    try:
+        text = read_document(path)
+    except (OSError, UnicodeDecodeError):
+        return [f"{label}: not valid UTF-8 text; save it as UTF-8"]
+    return _check_handoff_text(text, expected_digest, label)
+
+
+def _extract_out_of_scope_lines(req_text: str) -> list[str]:
+    items: list[str] = []
+    in_section = False
+    for _, line, fenced in iter_lines(req_text):
+        if fenced:
+            continue
+        if OUT_OF_SCOPE_HEADING.match(line):
+            in_section = True
+            continue
+        if in_section and HEADING.match(line):
+            break
+        if in_section and line.strip():
+            items.append(line.strip())
+    return items
+
+
+def _render_handoff_markdown(
+    target_repo: str,
+    meta_obj: Mapping[str, object],
+    delta_lines: Sequence[str],
+    criteria_lines: Sequence[str],
+    preserved_lines: Sequence[str],
+) -> str:
+    touched = ", ".join(f"`{e}`" for e in cast(list[str], meta_obj["touched_edges"]))
+    header = [
+        f"# Handoff Brief: {target_repo}",
+        "",
+        f"- **correlation_id:** `{meta_obj['correlation_id']}`",
+        f"- **role:** `{meta_obj['role']}`",
+        f"- **interaction_class:** `{meta_obj['interaction_class']}`",
+        f"- **topology_mode:** `{meta_obj['topology_mode']}`",
+        f"- **touched_edges:** {touched}",
+        f"- **target_contract_digest:** `{meta_obj['target_contract_digest']}`",
+        f"- **security_threat_delta:** `{meta_obj['security_threat_delta']}`",
+        "",
+        "## Resumo do Delta",
+        "",
+        *(
+            delta_lines
+            if delta_lines
+            else [f"- Atualização de contrato `{meta_obj['correlation_id']}`."]
+        ),
+        "",
+        "## Critérios EARS para o Consumidor",
+        "",
+    ]
+    footer = [
+        "",
+        "## Superfícies Preservadas",
+        "",
+        *preserved_lines,
+        "",
+    ]
+
+    kept = list(criteria_lines) if criteria_lines else ["- Nenhum critério EARS extraído."]
+    candidate = "\n".join([*header, *kept, *footer])
+    while estimate_tokens(candidate) > HANDOFF_MAX_TOKENS and len(kept) > 1:
+        kept.pop()
+        truncated = [*kept, "- ... (truncated to fit 1500-token budget)"]
+        candidate = "\n".join([*header, *truncated, *footer])
+    return candidate
+
+
+def emit_handoff(
+    spec_dir: Path,
+    target_repo: str,
+    *,
+    root: Path,
+    write: bool = False,
+) -> tuple[int, str]:
+    """Generate and validate an extractive Handoff Brief (`<= 1500` tokens)."""
+    if KEBAB_RE.fullmatch(target_repo) is None:
+        return 1, f"HANDOFF FAILED: invalid --target-repo `{target_repo}` (expected kebab-case)"
+    if not spec_dir.is_dir():
+        return 1, f"SPEC INVALID: {display(spec_dir, root)} does not exist"
+
+    label = display(spec_dir, root)
+    meta_problems, meta_obj = validate_spec_meta(spec_dir, root, label)
+    if meta_problems or meta_obj is None:
+        detail = (
+            "; ".join(meta_problems) if meta_problems else f"{label}: missing {SPEC_META_FILENAME}"
+        )
+        return 1, f"HANDOFF FAILED: {detail}"
+
+    lock_file = root / SPEC_LOCK_FILENAME
+    if lock_file.exists() or lock_file.is_symlink() or os.path.islink(lock_file):
+        lock_problems, lock_obj = validate_spec_lock(root)
+        if lock_problems:
+            return 1, f"HANDOFF FAILED: {'; '.join(lock_problems)}"
+        if lock_obj is not None:
+            stale = _check_stale_base_digest(meta_obj, lock_obj, f"{label}/{SPEC_META_FILENAME}")
+            if stale:
+                return 1, f"HANDOFF FAILED: {'; '.join(stale)}"
+
+    delta_lines: list[str] = []
+    criteria_lines: list[str] = []
+    preserved_lines: list[str] = []
+    req_path = spec_dir / "requirements.md"
+    if req_path.is_file():
+        try:
+            req_text = read_document(req_path)
+        except (OSError, UnicodeDecodeError):
+            return 1, f"HANDOFF FAILED: {label}/requirements.md: not valid UTF-8 text"
+        req_problems, _ = validate_requirements_text(req_text, f"{label}/requirements.md")
+        if req_problems:
+            return 1, f"HANDOFF FAILED: {'; '.join(req_problems)}"
+        reqs = parse_requirements(req_text)
+        for req in reqs:
+            delta_lines.append(f"- {req.title}")
+            for crit in req.criteria:
+                num = req.number or "?"
+                criteria_lines.append(f"- **{num}.{crit.number}:** {crit.text}")
+        preserved_lines.extend(_extract_out_of_scope_lines(req_text))
+    preserved_lines.append(
+        "- Contratos e arestas não listados em `touched_edges` permanecem preservados."
+    )
+
+    rendered = _render_handoff_markdown(
+        target_repo, meta_obj, delta_lines, criteria_lines, preserved_lines
+    )
+    target_digest = cast(str, meta_obj["target_contract_digest"])
+    handoff_name = f"handoff-{target_repo}.md"
+    handoff_label = f"{label}/{handoff_name}"
+    mem_problems = _check_handoff_text(rendered, target_digest, handoff_label)
+    if mem_problems:
+        return 1, f"HANDOFF FAILED: {'; '.join(mem_problems)}"
+
+    if not write:
+        return 0, rendered
+
+    target_path = spec_dir / handoff_name
+    if (
+        target_path.is_symlink()
+        or os.path.islink(target_path)
+        or _has_symlink_between(root, target_path)
+    ):
+        return 1, f"HANDOFF FAILED: {handoff_label}: symlinked handoff file is not allowed"
+    _atomic_write_lf(target_path, rendered)
+    disk_problems = validate_handoff_file(target_path, target_digest, handoff_label)
+    if disk_problems:
+        return 1, f"HANDOFF FAILED: {'; '.join(disk_problems)}"
+    return 0, f"HANDOFF WRITTEN: {handoff_label}"
+
+
+def _is_protected_path(raw_path: str) -> bool:
+    norm = raw_path.strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    raw_parts = [part for part in norm.split("/") if part]
+    if not raw_parts:
+        return False
+    norm_parts = [part.rstrip(". ").lower() for part in raw_parts]
+    if norm_parts[-1] in PROTECTED_BASENAMES:
+        return True
+    joined = "/".join(norm_parts)
+    if joined in PROTECTED_EXACT_PATHS:
+        return True
+    return any(joined.startswith(prefix) for prefix in PROTECTED_PATH_PREFIXES)
+
+
+def _design_has_security_section(spec_dir: Path, root: Path) -> tuple[bool, str]:
+    design_path = spec_dir / "design.md"
+    if (
+        design_path.is_symlink()
+        or os.path.islink(design_path)
+        or _has_symlink_between(root, design_path)
+    ):
+        return False, "design.md is a symlink"
+    if not design_path.is_file():
+        return True, "design.md not present yet"
+    try:
+        design_text = read_document(design_path)
+    except (OSError, UnicodeDecodeError):
+        return False, "design.md is not valid UTF-8"
+    if has_heading(design_text, SECURITY_HEADING):
+        return True, "design.md includes `## Segurança`"
+    return False, "design.md is missing `## Segurança` (or `## Threat Model`)"
+
+
+def evaluate_risk_tier(spec_dir: Path, root: Path | None = None) -> RiskTierResult:
+    """Fail-closed risk tier classifier (`TIER_1_HOTL` vs `TIER_2_HITL`)."""
+    effective_root = find_repo_root(spec_dir) if root is None else root
+    label = display(spec_dir, effective_root)
+    design_ok, design_detail = _design_has_security_section(spec_dir, effective_root)
+
+    meta_path = spec_dir / SPEC_META_FILENAME
+    if not meta_path.exists() and not meta_path.is_symlink() and not os.path.islink(meta_path):
+        return RiskTierResult(
+            tier=RISK_TIER_HITL,
+            preconditions=(
+                RiskPrecondition("P1", False, f"missing `{SPEC_META_FILENAME}`"),
+                RiskPrecondition("P2", False, "no valid `spec.meta.json`"),
+                RiskPrecondition("P3", False, f"no valid `spec.meta.json` ({design_detail})"),
+                RiskPrecondition("P4", False, "no valid `spec.meta.json`"),
+                RiskPrecondition("P5", False, "no valid `spec.meta.json`"),
+            ),
+        )
+
+    meta_problems, meta_obj = validate_spec_meta(spec_dir, effective_root, label)
+    if meta_problems or meta_obj is None:
+        summary = "; ".join(meta_problems) if meta_problems else "invalid `spec.meta.json`"
+        return RiskTierResult(
+            tier=RISK_TIER_HITL,
+            preconditions=(
+                RiskPrecondition("P1", False, f"invalid `{SPEC_META_FILENAME}`: {summary}"),
+                RiskPrecondition("P2", False, "invalid `spec.meta.json`"),
+                RiskPrecondition("P3", False, f"invalid `spec.meta.json` ({design_detail})"),
+                RiskPrecondition("P4", False, "invalid `spec.meta.json`"),
+                RiskPrecondition("P5", False, "invalid `spec.meta.json`"),
+            ),
+        )
+
+    # P1: consumer role + sealed digest + lock consistency + fanout rollout canary_digest
+    p1_issues: list[str] = []
+    role = meta_obj.get("role")
+    if role != "consumer":
+        p1_issues.append(f"role={role!r} (requires 'consumer')")
+    target_digest = meta_obj.get("target_contract_digest")
+    if not isinstance(target_digest, str) or JCS_DIGEST_RE.fullmatch(target_digest) is None:
+        p1_issues.append("unsealed `target_contract_digest`")
+    ic = meta_obj.get("interaction_class")
+    if ic == "fanout_1_to_n":
+        stage = meta_obj.get("wave_stage")
+        canary = meta_obj.get("canary_digest")
+        if stage != "rollout":
+            p1_issues.append(f"fanout_1_to_n wave_stage={stage!r} (requires 'rollout')")
+        elif not isinstance(canary, str) or JCS_DIGEST_RE.fullmatch(canary) is None:
+            p1_issues.append("missing sealed `canary_digest`")
+        elif canary != target_digest:
+            p1_issues.append("`canary_digest` does not match `target_contract_digest`")
+    lock_file = effective_root / SPEC_LOCK_FILENAME
+    if lock_file.exists() or lock_file.is_symlink() or os.path.islink(lock_file):
+        lock_problems, lock_obj = validate_spec_lock(effective_root)
+        if lock_problems or lock_obj is None:
+            p1_issues.append("invalid `.spec-lock.json`")
+        else:
+            stale = _check_stale_base_digest(meta_obj, lock_obj, label)
+            if stale:
+                p1_issues.extend(stale)
+            raw_edges = lock_obj.get("edges")
+            touched = meta_obj.get("touched_edges")
+            if isinstance(raw_edges, dict) and isinstance(touched, list):
+                edges_map = cast(dict[str, object], raw_edges)
+                for edge in cast(list[object], touched):
+                    if isinstance(edge, str) and edge in edges_map:
+                        entry = edges_map[edge]
+                        if isinstance(entry, dict):
+                            locked = cast(dict[str, object], entry).get("contract_digest")
+                            if locked != target_digest:
+                                p1_issues.append(
+                                    f"edge `{edge}` digest differs from `.spec-lock.json`"
+                                )
+    p1 = RiskPrecondition(
+        "P1",
+        not p1_issues,
+        "confined consumer with sealed digest" if not p1_issues else "; ".join(p1_issues),
+    )
+
+    # P2: new_public_surface == false and touches_auth_or_collections == false
+    p2_issues: list[str] = []
+    if meta_obj.get("new_public_surface") is not False:
+        p2_issues.append("`new_public_surface` must be false")
+    if meta_obj.get("touches_auth_or_collections") is not False:
+        p2_issues.append("`touches_auth_or_collections` must be false")
+    p2 = RiskPrecondition(
+        "P2",
+        not p2_issues,
+        "no new public surface or auth/collections touch"
+        if not p2_issues
+        else "; ".join(p2_issues),
+    )
+
+    # P3: security_threat_delta == "none" and design.md ## Segurança if present
+    p3_issues: list[str] = []
+    if meta_obj.get("security_threat_delta") != "none":
+        p3_issues.append(
+            f"`security_threat_delta`={meta_obj.get('security_threat_delta')!r} (requires 'none')"
+        )
+    if not design_ok:
+        p3_issues.append(design_detail)
+    p3 = RiskPrecondition(
+        "P3",
+        not p3_issues,
+        f"security_threat_delta='none' and {design_detail}"
+        if not p3_issues
+        else "; ".join(p3_issues),
+    )
+
+    # P4: affected_paths excludes protected paths and destructive_migration == false
+    p4_issues: list[str] = []
+    raw_affected = meta_obj.get("affected_paths")
+    if not isinstance(raw_affected, list) or len(cast(list[object], raw_affected)) == 0:
+        p4_issues.append("`affected_paths` must be declared as a non-empty list")
+    else:
+        for item in cast(list[object], raw_affected):
+            if (
+                not isinstance(item, str)
+                or _validate_rel_posix_path(item, effective_root, check_disk=False) is not None
+            ):
+                p4_issues.append(f"invalid path `{item!r}` in `affected_paths`")
+            elif _is_protected_path(item):
+                p4_issues.append(f"touches protected path `{item}`")
+    if meta_obj.get("destructive_migration") is not False:
+        p4_issues.append("`destructive_migration` must be false")
+    p4 = RiskPrecondition(
+        "P4",
+        not p4_issues,
+        "affected_paths confined and destructive_migration=false"
+        if not p4_issues
+        else "; ".join(p4_issues),
+    )
+
+    # P5: change_type == "additive" and reversible == true
+    p5_issues: list[str] = []
+    if meta_obj.get("change_type") != "additive":
+        p5_issues.append(f"`change_type`={meta_obj.get('change_type')!r} (requires 'additive')")
+    if meta_obj.get("reversible") is not True:
+        p5_issues.append("`reversible` must be true")
+    p5 = RiskPrecondition(
+        "P5",
+        not p5_issues,
+        "additive and reversible change" if not p5_issues else "; ".join(p5_issues),
+    )
+
+    preconditions = (p1, p2, p3, p4, p5)
+    tier = RISK_TIER_HOTL if all(p.passed for p in preconditions) else RISK_TIER_HITL
+    return RiskTierResult(tier=tier, preconditions=preconditions)
 
 
 def is_not_started(spec: Path) -> bool:
@@ -557,13 +1885,14 @@ def validate_review_marker(
     return [f"{where}: missing 'VEREDITO: PASS' marker for completed spec"]
 
 
-def validate_spec_dir(path: Path, label: str | None = None) -> list[str]:
+def validate_spec_dir(path: Path, label: str | None = None, root: Path | None = None) -> list[str]:
     """Validate one spec folder; problems are prefixed with `label` (default: the path)."""
     prefix = path.as_posix() if label is None else label
     if not path.is_dir():
         return [f"{prefix}: spec folder does not exist"]
     if is_not_started(path):
         return []
+    repo_root = find_repo_root(path) if root is None else root
     problems: list[str] = []
     texts: dict[str, str] = {}
     for name in ("requirements.md", "design.md", "tasks.md"):
@@ -591,6 +1920,26 @@ def validate_spec_dir(path: Path, label: str | None = None) -> list[str]:
         problems += tasks_problems
         if not tasks_problems:
             problems += validate_review_marker(path, parse_tasks(texts["tasks.md"]), prefix)
+
+    meta_problems, meta_obj = validate_spec_meta(path, repo_root, prefix)
+    problems += meta_problems
+    expected_handoff_digest = ""
+    if meta_obj is not None:
+        raw_td = meta_obj.get("target_contract_digest")
+        if isinstance(raw_td, str) and JCS_DIGEST_RE.fullmatch(raw_td) is not None:
+            expected_handoff_digest = raw_td
+    for handoff_path in sorted(path.glob("handoff-*.md")):
+        problems += validate_handoff_file(
+            handoff_path, expected_handoff_digest, f"{prefix}/{handoff_path.name}"
+        )
+    lock_file = repo_root / SPEC_LOCK_FILENAME
+    if lock_file.exists() or lock_file.is_symlink() or os.path.islink(lock_file):
+        lock_problems, lock_obj = validate_spec_lock(repo_root)
+        problems += lock_problems
+        if meta_obj is not None and lock_obj is not None:
+            problems += _check_stale_base_digest(
+                meta_obj, lock_obj, f"{prefix}/{SPEC_META_FILENAME}"
+            )
     return problems
 
 
@@ -631,31 +1980,298 @@ def report(results: Mapping[str, Sequence[str]]) -> int:
 
 def validate_all(root: Path) -> int:
     specs_dir = root / SPECS_DIRNAME
+    lock_file = root / SPEC_LOCK_FILENAME
+    lock_problems: list[str] = []
+    if lock_file.exists() or lock_file.is_symlink() or os.path.islink(lock_file):
+        lock_problems, _ = validate_spec_lock(root)
+    index_problems = validate_ecosystem_index(root)
+
     if not specs_dir.is_dir():
-        print(f"SPECS VALID: no {SPECS_DIRNAME}/ folder under {root.as_posix()}; nothing to check")
-        return 0
+        if not lock_problems and not index_problems:
+            print(
+                f"SPECS VALID: no {SPECS_DIRNAME}/ folder under {root.as_posix()}; nothing to check"
+            )
+            return 0
+        extra_results: dict[str, Sequence[str]] = {}
+        if lock_problems:
+            extra_results[SPEC_LOCK_FILENAME] = lock_problems
+        if index_problems:
+            extra_results[ECOSYSTEM_INDEX_REL.as_posix()] = index_problems
+        return report(extra_results)
     specs = sorted(
         p for p in specs_dir.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))
     )
     if not specs:
-        print(f"SPECS VALID: no spec folders in {display(specs_dir, root)}; nothing to check")
-        return 0
+        if not lock_problems and not index_problems:
+            print(f"SPECS VALID: no spec folders in {display(specs_dir, root)}; nothing to check")
+            return 0
+        extra_empty_results: dict[str, Sequence[str]] = {}
+        if lock_problems:
+            extra_empty_results[SPEC_LOCK_FILENAME] = lock_problems
+        if index_problems:
+            extra_empty_results[ECOSYSTEM_INDEX_REL.as_posix()] = index_problems
+        return report(extra_empty_results)
     labels = {spec: display(spec, root) for spec in specs}
-    return report({labels[spec]: validate_spec_dir(spec, labels[spec]) for spec in specs})
+    results: dict[str, Sequence[str]] = {
+        labels[spec]: validate_spec_dir(spec, labels[spec], root=root) for spec in specs
+    }
+    if lock_problems:
+        results[SPEC_LOCK_FILENAME] = lock_problems
+    if index_problems:
+        results[ECOSYSTEM_INDEX_REL.as_posix()] = index_problems
+    return report(results)
 
 
-def validate_one(raw: str, root: Path) -> int:
+def _resolve_spec_target(raw: str, root: Path) -> Path | None:
     target = Path(raw)
     if not target.is_absolute() and not target.exists():
         target = root / target  # a relative path may be relative to the repository root
     if target.is_file():
         target = target.parent
-    if not target.is_dir():
+    return target if target.is_dir() else None
+
+
+def validate_one(raw: str, root: Path) -> int:
+    target = _resolve_spec_target(raw, root)
+    if target is None:
         print(f"SPEC INVALID: {raw} does not exist")
         print(f"  looked in the working directory and under {root.as_posix()}")
         return 1
     label = display(target, root)
-    return report({label: validate_spec_dir(target, label)})
+    return report({label: validate_spec_dir(target, label, root=root)})
+
+
+def _consume_opt_value(args: Sequence[str], idx: int) -> tuple[str | None, int]:
+    if idx + 1 >= len(args):
+        return None, idx + 1
+    val = args[idx + 1]
+    if val.startswith("--"):
+        return None, idx + 1
+    return val, idx + 2
+
+
+def _dispatch_seal_lock(args: Sequence[str], root: Path | None) -> int:
+    spec_raw: str | None = None
+    anchor_ref: str | None = None
+    lock_file_raw: str | None = None
+    updated_at: str | None = None
+    repo_root_raw: str | None = None
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        if tok == "--seal-lock":
+            spec_raw, idx = _consume_opt_value(args, idx)
+            if spec_raw is None:
+                print("SPEC USAGE ERROR: `--seal-lock` requires <spec-dir>")
+                return 1
+        elif tok == "--anchor-ref":
+            anchor_ref, idx = _consume_opt_value(args, idx)
+            if anchor_ref is None:
+                print("SPEC USAGE ERROR: `--anchor-ref` requires <ref>")
+                return 1
+        elif tok == "--lock-file":
+            lock_file_raw, idx = _consume_opt_value(args, idx)
+            if lock_file_raw is None:
+                print("SPEC USAGE ERROR: `--lock-file` requires PATH")
+                return 1
+        elif tok == "--updated-at":
+            updated_at, idx = _consume_opt_value(args, idx)
+            if updated_at is None:
+                print("SPEC USAGE ERROR: `--updated-at` requires RFC3339 timestamp")
+                return 1
+        elif tok == "--repo-root":
+            repo_root_raw, idx = _consume_opt_value(args, idx)
+            if repo_root_raw is None:
+                print("SPEC USAGE ERROR: `--repo-root` requires DIR")
+                return 1
+        else:
+            print(f"SPEC USAGE ERROR: unexpected argument `{tok}` for `--seal-lock`")
+            return 1
+    if spec_raw is None or anchor_ref is None:
+        print("SPEC USAGE ERROR: `--seal-lock <spec-dir> --anchor-ref <ref>` are required")
+        return 1
+    effective_root = (
+        Path(repo_root_raw).resolve()
+        if repo_root_raw is not None
+        else (find_repo_root(Path.cwd()) if root is None else root)
+    )
+    target = _resolve_spec_target(spec_raw, effective_root)
+    if target is None:
+        print(f"SPEC INVALID: {spec_raw} does not exist")
+        return 1
+    lock_path: Path | None = None
+    if lock_file_raw is not None:
+        cand = Path(lock_file_raw)
+        lock_path = cand if cand.is_absolute() else effective_root / cand
+    code, msg = seal_lock(
+        target,
+        anchor_ref,
+        root=effective_root,
+        lock_file=lock_path,
+        updated_at=updated_at,
+    )
+    print(msg)
+    return code
+
+
+def _dispatch_ecosystem_index(args: Sequence[str], root: Path | None) -> int:
+    mode: str | None = None
+    repo_root_raw: str | None = None
+    write = False
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        if tok in ("--render-ecosystem-index", "--check-ecosystem-index"):
+            if mode is not None:
+                print("SPEC USAGE ERROR: specify only one ecosystem index action")
+                return 1
+            mode = tok
+            idx += 1
+        elif tok == "--repo-root":
+            repo_root_raw, idx = _consume_opt_value(args, idx)
+            if repo_root_raw is None:
+                print("SPEC USAGE ERROR: `--repo-root` requires DIR")
+                return 1
+        elif tok == "--write":
+            write = True
+            idx += 1
+        else:
+            print(f"SPEC USAGE ERROR: unexpected argument `{tok}`")
+            return 1
+    effective_root = (
+        Path(repo_root_raw).resolve()
+        if repo_root_raw is not None
+        else (find_repo_root(Path.cwd()) if root is None else root)
+    )
+    if mode == "--render-ecosystem-index":
+        rendered = render_ecosystem_index(effective_root)
+        if write:
+            target = effective_root / ECOSYSTEM_INDEX_REL
+            if (
+                target.is_symlink()
+                or os.path.islink(target)
+                or _has_symlink_between(effective_root, target)
+            ):
+                print(f"{ECOSYSTEM_INDEX_REL.as_posix()}: symlinked ecosystem index is not allowed")
+                return 1
+            _atomic_write_lf(target, rendered)
+            print(f"ECOSYSTEM INDEX WRITTEN: {ECOSYSTEM_INDEX_REL.as_posix()}")
+        else:
+            print(rendered, end="")
+        return 0
+    if write:
+        print("SPEC USAGE ERROR: `--write` is only valid with `--render-ecosystem-index`")
+        return 1
+    problems = validate_ecosystem_index(effective_root)
+    if problems:
+        for problem in problems:
+            print(problem)
+        return 1
+    print(f"ECOSYSTEM INDEX VALID: {ECOSYSTEM_INDEX_REL.as_posix()}")
+    return 0
+
+
+def _dispatch_emit_handoff(args: Sequence[str], root: Path | None) -> int:
+    spec_raw: str | None = None
+    target_repo: str | None = None
+    repo_root_raw: str | None = None
+    write = False
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        if tok == "--emit-handoff":
+            spec_raw, idx = _consume_opt_value(args, idx)
+            if spec_raw is None:
+                print("SPEC USAGE ERROR: `--emit-handoff` requires <spec-dir>")
+                return 1
+        elif tok == "--target-repo":
+            target_repo, idx = _consume_opt_value(args, idx)
+            if target_repo is None:
+                print("SPEC USAGE ERROR: `--target-repo` requires <slug>")
+                return 1
+        elif tok == "--repo-root":
+            repo_root_raw, idx = _consume_opt_value(args, idx)
+            if repo_root_raw is None:
+                print("SPEC USAGE ERROR: `--repo-root` requires DIR")
+                return 1
+        elif tok == "--write":
+            write = True
+            idx += 1
+        else:
+            print(f"SPEC USAGE ERROR: unexpected argument `{tok}` for `--emit-handoff`")
+            return 1
+    if spec_raw is None or target_repo is None:
+        print("SPEC USAGE ERROR: `--emit-handoff <spec-dir> --target-repo <slug>` are required")
+        return 1
+    effective_root = (
+        Path(repo_root_raw).resolve()
+        if repo_root_raw is not None
+        else (find_repo_root(Path.cwd()) if root is None else root)
+    )
+    target = _resolve_spec_target(spec_raw, effective_root)
+    if target is None:
+        print(f"SPEC INVALID: {spec_raw} does not exist")
+        return 1
+    code, msg = emit_handoff(target, target_repo, root=effective_root, write=write)
+    if write or code != 0:
+        print(msg)
+    else:
+        print(msg, end="" if msg.endswith("\n") else "\n")
+    return code
+
+
+def _dispatch_risk_tier(args: Sequence[str], root: Path | None) -> int:
+    spec_raw: str | None = None
+    repo_root_raw: str | None = None
+    as_json = False
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        if tok == "--risk-tier":
+            spec_raw, idx = _consume_opt_value(args, idx)
+            if spec_raw is None:
+                print("SPEC USAGE ERROR: `--risk-tier` requires <spec-dir>")
+                return 1
+        elif tok == "--repo-root":
+            repo_root_raw, idx = _consume_opt_value(args, idx)
+            if repo_root_raw is None:
+                print("SPEC USAGE ERROR: `--repo-root` requires DIR")
+                return 1
+        elif tok == "--json":
+            as_json = True
+            idx += 1
+        else:
+            print(f"SPEC USAGE ERROR: unexpected argument `{tok}` for `--risk-tier`")
+            return 1
+    if spec_raw is None:
+        print("SPEC USAGE ERROR: `--risk-tier <spec-dir>` is required")
+        return 1
+    effective_root = (
+        Path(repo_root_raw).resolve()
+        if repo_root_raw is not None
+        else (find_repo_root(Path.cwd()) if root is None else root)
+    )
+    target = _resolve_spec_target(spec_raw, effective_root)
+    if target is None:
+        print(f"SPEC INVALID: {spec_raw} does not exist")
+        return 1
+    label = display(target, effective_root)
+    result = evaluate_risk_tier(target, root=effective_root)
+    if as_json:
+        payload = {
+            "tier": result.tier,
+            "spec": label,
+            "preconditions": [
+                {"id": p.id, "passed": p.passed, "detail": p.detail} for p in result.preconditions
+            ],
+        }
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(f"RISK TIER: {result.tier} ({label})")
+        for p in result.preconditions:
+            status = "PASS" if p.passed else "FAIL"
+            print(f"  [{status}] {p.id}: {p.detail}")
+    return 0
 
 
 def main(argv: Sequence[str] | None = None, root: Path | None = None) -> int:
@@ -664,6 +2280,16 @@ def main(argv: Sequence[str] | None = None, root: Path | None = None) -> int:
     if args in (["-h"], ["--help"]):
         print(USAGE)
         return 0
+    if args and args[0] == "--seal-lock":
+        return _dispatch_seal_lock(args, root)
+    if "--seal-lock" in args:
+        return _dispatch_seal_lock(args, root)
+    if "--render-ecosystem-index" in args or "--check-ecosystem-index" in args:
+        return _dispatch_ecosystem_index(args, root)
+    if "--emit-handoff" in args:
+        return _dispatch_emit_handoff(args, root)
+    if "--risk-tier" in args:
+        return _dispatch_risk_tier(args, root)
     if len(args) != 1 or (args[0].startswith("-") and args[0] != "--all"):
         print(f"SPEC USAGE ERROR: expected `--all` or one spec folder, got {args}")
         print(USAGE)

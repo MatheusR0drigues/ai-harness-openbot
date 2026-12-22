@@ -39,12 +39,13 @@ Todo `PASS` exige evidência computacional verificável: saída real de comando 
    - OWASP LLM/ASI/MCP: LLM01/ASI01 conteúdo externo tratado como dado sem desvio de objetivo; LLM02/EchoLeak nenhuma saída de segredos, contexto ou PII (inclusive em prompts, notebooks com saída e filtros PBIP), nem referência remota com payload codificado; LLM05 saída de modelo parametrizada; LLM08 recuperação Authorization-First antes da busca; LLM10 limites de retentativas, chamadas e tokens; ASI02 Menor Agência e ações de alto impacto com aprovação humana; ASI03 permissões mínimas e controles intactos; MCP03 descrições de ferramentas como texto não confiável; MCP09 nenhum servidor MCP novo sem aprovação; MCP10 sem mistura desnecessária de leitura confidencial e egresso externo.
    - Segurança web e dados: cookies BFF `__Host-` `HttpOnly` (sem token em `localStorage`), sanitização contra CSV Formula Injection e ACL/mascaramento em tabelas de quarentena/DLQ.
    - Integridade dos sensores: nenhum teste, gate, guarda ou hook enfraquecido; marcadores de exceção justificados.
+   - Sincronia do DAG e nós humanos: verifique em `tasks.md` se há qualquer tarefa `[x]` dependendo de antecessor obrigatório pendente ou nó obrigatório `- _Executor: humano_` pendente (`[ ]`/`[~]`/`[-]`); ambos são achados `blocker`.
    - Conhecimento: ADR se a arquitetura mudou; `progress.md` atualizado.
-4. **Bloqueie sempre que** um gate foi contornado, um requisito não tem teste, um segredo apareceu, uma fronteira do projeto foi rompida ou a saída de `verify` relatada pelo autor não bate com a sua execução.
+4. **Bloqueie sempre que** um gate foi contornado, um requisito não tem teste, um segredo apareceu, uma fronteira do projeto foi rompida, um nó humano obrigatório (`- _Executor: humano_`) estiver pendente, houver dependência fora de sincronia em `tasks.md` ou a saída de `verify` relatada pelo autor não bate com a sua execução.
 
 ## Severidades e Veredito
 
-- `blocker`: sensor vermelho, segredo exposto, gate contornado, requisito sem teste, falha de segurança explorável ou item sem evidência.
+- `blocker`: sensor vermelho, segredo exposto, gate contornado, requisito sem teste, nó humano obrigatório (`- _Executor: humano_`) pendente, dependência fora de sincronia em `tasks.md`, falha de segurança explorável ou item sem evidência.
 - `major`: defeito ou risco que precisa ser corrigido antes da entrega.
 - `minor`: melhoria sugerida que não impede a entrega.
 

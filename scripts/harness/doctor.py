@@ -25,6 +25,7 @@ import sys
 import tomllib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import cast
 
@@ -36,7 +37,7 @@ from config import ConfigError, HarnessConfig
 from verify import RunResult
 
 REPO_ROOT = config.REPO_ROOT
-KIT_VERSION = "0.13.0"
+KIT_VERSION = "0.14.0"
 MIN_PYTHON = (3, 11)
 PROBE_TIMEOUT = 10
 HARNESS_TOOLS = frozenset({"ruff", "pyright", "pytest"})
@@ -185,6 +186,40 @@ def check_local_agents(root: Path) -> Check:
 
 
 _SHA256_ENTRY_RE = re.compile(r"^([0-9a-f]{64})[ \t]+(.+)$")
+_JCS_DIGEST_RE = re.compile(r"^jcs-sha256-v1:[0-9a-f]{64}$")
+_RFC3339_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$")
+_LOCK_INTERACTION_CLASSES = frozenset(
+    {"api_data", "bidirectional", "semantic_state", "fanout_1_to_n"}
+)
+_LOCK_SEALED_STAGES = frozenset({"pre_review", "post_merge"})
+_MUTABLE_ANCHORS = frozenset({"main", "master", "latest", "head"})
+_SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+_IMMUTABLE_TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
+_ABS_WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+
+def _validate_lock_anchor_ref(anchor_ref: object, edge_name: str) -> str | None:
+    if not isinstance(anchor_ref, str) or not anchor_ref or anchor_ref != anchor_ref.strip():
+        return f"`.spec-lock.json` edge `{edge_name}` invalid `anchor_ref`"
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in anchor_ref) or any(
+        ch.isspace() for ch in anchor_ref
+    ):
+        return f"`.spec-lock.json` edge `{edge_name}` invalid `anchor_ref`"
+    if (
+        ".." in anchor_ref
+        or "\\" in anchor_ref
+        or anchor_ref.startswith("/")
+        or _ABS_WIN_DRIVE_RE.match(anchor_ref)
+    ):
+        return f"`.spec-lock.json` edge `{edge_name}` unsafe `anchor_ref`"
+    lowered = anchor_ref.lower()
+    if lowered in _MUTABLE_ANCHORS or lowered.startswith(("refs/heads/", "origin/")):
+        return f"`.spec-lock.json` edge `{edge_name}` uses mutable anchor_ref `{anchor_ref}`"
+    if _SHA40_RE.fullmatch(anchor_ref) is not None:
+        return None
+    if _IMMUTABLE_TAG_RE.fullmatch(anchor_ref) is not None:
+        return None
+    return f"`.spec-lock.json` edge `{edge_name}` invalid `anchor_ref`"
 
 
 def _has_symlink_component(root: Path, rel_path: str) -> bool:
@@ -256,6 +291,71 @@ def _verify_sidecar_file(root: Path, root_resolved: Path, sidecar_rel: str) -> s
     return None
 
 
+def _verify_spec_lock_file(root: Path, root_resolved: Path) -> str | None:
+    lock_path = root / ".spec-lock.json"
+    if lock_path.is_symlink() or os.path.islink(lock_path):
+        return "symlinked `.spec-lock.json` is not allowed"
+    try:
+        resolved = lock_path.resolve()
+        resolved.relative_to(root_resolved)
+    except (OSError, ValueError):
+        return "`.spec-lock.json` escapes repository root"
+    if not resolved.is_file():
+        return "`.spec-lock.json` must be a regular file"
+    try:
+        data: object = json.loads(resolved.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return f"invalid `.spec-lock.json`: {exc}"
+    if not isinstance(data, dict):
+        return "`.spec-lock.json` must be a JSON object"
+    obj = cast(dict[str, object], data)
+    if obj.get("schema_version") != "xrepo-lock-v1":
+        return "`.spec-lock.json` schema_version must be `xrepo-lock-v1`"
+    raw_edges = obj.get("edges")
+    if not isinstance(raw_edges, dict):
+        return "`.spec-lock.json` edges must be a JSON object"
+    edges = cast(dict[str, object], raw_edges)
+    for edge_name, raw_entry in edges.items():
+        if not edge_name or config.PACK_ITEM_RE.fullmatch(edge_name) is None:
+            return f"`.spec-lock.json` invalid edge key `{edge_name}`"
+        if not isinstance(raw_entry, dict):
+            return f"`.spec-lock.json` edge `{edge_name}` must be a JSON object"
+        entry = cast(dict[str, object], raw_entry)
+        owner_repo = entry.get("owner_repo")
+        if not isinstance(owner_repo, str) or not owner_repo.strip():
+            return f"`.spec-lock.json` edge `{edge_name}` missing valid `owner_repo`"
+        interaction_class = entry.get("interaction_class")
+        if (
+            not isinstance(interaction_class, str)
+            or interaction_class not in _LOCK_INTERACTION_CLASSES
+        ):
+            return f"`.spec-lock.json` edge `{edge_name}` invalid `interaction_class`"
+        contract_digest = entry.get("contract_digest")
+        if (
+            not isinstance(contract_digest, str)
+            or _JCS_DIGEST_RE.fullmatch(contract_digest) is None
+        ):
+            return f"`.spec-lock.json` edge `{edge_name}` invalid `contract_digest`"
+        sealed_stage = entry.get("sealed_stage")
+        if not isinstance(sealed_stage, str) or sealed_stage not in _LOCK_SEALED_STAGES:
+            return f"`.spec-lock.json` edge `{edge_name}` invalid `sealed_stage`"
+        updated_at = entry.get("updated_at")
+        if not isinstance(updated_at, str) or _RFC3339_UTC_RE.fullmatch(updated_at) is None:
+            return f"`.spec-lock.json` edge `{edge_name}` invalid `updated_at`"
+        try:
+            datetime.fromisoformat(updated_at)
+        except ValueError:
+            return f"`.spec-lock.json` edge `{edge_name}` invalid `updated_at`"
+        anchor_ref = entry.get("anchor_ref")
+        if anchor_ref is not None:
+            anchor_err = _validate_lock_anchor_ref(anchor_ref, edge_name)
+            if anchor_err is not None:
+                return anchor_err
+        elif sealed_stage == "post_merge":
+            return f"`.spec-lock.json` edge `{edge_name}` missing `anchor_ref` for post_merge"
+    return None
+
+
 def check_ecosystem(root: Path, cfg: HarnessConfig) -> Check:
     """Verify [ecosystem] contracts exist without symlinks and match .sha256 sidecars."""
     eco = cfg.ecosystem
@@ -282,6 +382,11 @@ def check_ecosystem(root: Path, cfg: HarnessConfig) -> Check:
                 err = _verify_sidecar_file(root, root_resolved, sidecar_rel)
                 if err is not None:
                     return Check("ecosystem", False, err, hint)
+    lock_path = root / ".spec-lock.json"
+    if lock_path.exists() or lock_path.is_symlink():
+        err = _verify_spec_lock_file(root, root_resolved)
+        if err is not None:
+            return Check("ecosystem", False, err, hint)
     return Check(
         "ecosystem",
         True,

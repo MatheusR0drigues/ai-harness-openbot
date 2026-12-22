@@ -1,6 +1,6 @@
 # ai-harness
 
-Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.13.0** (licença [MIT](LICENSE)).
+Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.14.0** (licença [MIT](LICENSE)).
 
 O `ai-harness` transforma qualquer repositório em um ambiente seguro e verificável para agentes: regras universais em PT-BR, skills de workflow, subagentes nativos, hooks de ciclo de vida, guardas de segurança em tempo real e gates determinísticos. A partir da v0.4.0, tudo isso é projetado **dentro do próprio repositório** por um único comando (`cli.py init`), sem depender de instalação global ([ADR-0038](docs/adr/0038-standalone-kit-and-opensource-packaging.md)).
 
@@ -8,6 +8,11 @@ O `ai-harness` transforma qualquer repositório em um ambiente seguro e verific�
 > Em runtime, todos os scripts do harness (`scripts/harness/`, `plugin/scripts/` e `harness/packs/`) dependem apenas da biblioteca padrão do Python (`>= 3.11`, `[project] dependencies = []`). Ferramentas como `pytest`, `ruff` e `pyright` são usadas apenas no desenvolvimento do próprio `ai-harness` via `uv`.
 
 ---
+
+## O que mudou na v0.14.0
+
+- **Specs cross-repo híbridas/federadas, Selagem JCS em Dois Tempos e `--risk-tier` *fail-closed* ([ADR-0058](docs/adr/0058-cross-repo-spec-and-human-dag.md)):** evolui `[ecosystem]` em `scripts/harness/config.py` e `scripts/harness/doctor.py` (`.spec-lock.json`); adiciona em `scripts/harness/validate_spec.py` (espelho byte-idêntico em `plugin/scripts/validate_spec.py`) esquemas `spec.meta.json` / `.spec-lock.json`, digest canônico `stdlib-only` `jcs-sha256-v1`, `--emit-handoff` (`<= 1500` tokens sem caminhos locais/EchoLeak), `--seal-lock`, proteção contra drift de índice gerado e classificador `--risk-tier` (`TIER_1_HOTL` apenas para consumidor confinado ou `rollout` pós-canário com `P1..P5` verdes).
+- **Runtime enxuto no `spec_sync.py` e nós humanos `- _Executor: humano_` (`WAITING_HUMAN`):** integra `--spec-meta` e `--contract-digest` em [plugin/scripts/spec_sync.py](plugin/scripts/spec_sync.py) mantendo esquema v1; introduz `Task.executor`, guarda de sincronia de tarefas `[x]` e pausa explícita `WAITING_HUMAN` (exit code `3` no DAG OpenBot sem consumir retentativas anti-loop), com diretivas inline em `spec-driven`, `cross-repo-handoff`, subagentes e bump sincronizado para `0.14.0` nos manifestos e exportadores Claude Code / OpenBot.
 
 ## O que mudou na v0.13.0
 

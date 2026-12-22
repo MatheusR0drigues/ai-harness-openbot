@@ -7,6 +7,7 @@
 Regras do plano:
 
 - As tarefas rodam de cima para baixo e as dependências só apontam para tarefas anteriores, sem dependência para frente e sem ciclos.
+- **Atomicidade de executor:** é proibido misturar trabalho de agente e ação humana no mesmo nó; tarefas exclusivas de pessoas declaram `- _Executor: humano_` (ou `human`) e devem ser posicionadas antes das tarefas dependentes via `_Depende de:_`.
 - Tarefas obrigatórias nunca dependem de tarefas opcionais (marcadas com `*` logo após o checkbox); uma tarefa opcional pode depender de obrigatórias.
 - O teste vem antes da implementação. Cada tarefa termina com `verify --fast` verde e a última com o `verify` completo.
 - As referências de requisitos citam IDs de critérios que existem em `requirements.md` (por exemplo `1.1`).
