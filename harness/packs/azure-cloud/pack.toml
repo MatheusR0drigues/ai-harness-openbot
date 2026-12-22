@@ -3,3 +3,4 @@ name = "azure-cloud"
 description = "Arquitetura Microsoft Azure, Entra ID, Microsoft Fabric e Terraform (AVM/WAF/CAF) com identidade federada OIDC sem segredos estaticos."
 rules = ["rules/azure-cloud.md"]
 skills = ["entra-fabric-oidc", "azure-terraform-waf"]
+recommended_mcps = ["microsoft-learn", "azure-mcp-ro"]

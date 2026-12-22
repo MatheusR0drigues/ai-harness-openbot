@@ -33,11 +33,13 @@ import check_structure
 import config
 import dialect
 import verify
+
+import mcp_catalog  # isort: skip
 from config import ConfigError, HarnessConfig
 from verify import RunResult
 
 REPO_ROOT = config.REPO_ROOT
-KIT_VERSION = "0.18.0"
+KIT_VERSION = "0.19.0"
 MIN_PYTHON = (3, 11)
 PROBE_TIMEOUT = 10
 HARNESS_TOOLS = frozenset({"ruff", "pyright", "pytest"})
@@ -664,6 +666,62 @@ def diagnose(
     return tuple(checks)
 
 
+def check_mcp_configs(
+    root: Path,
+    *,
+    include_user: bool = False,
+    home_dir: Path | None = None,
+) -> tuple[Check, ...]:
+    """Passive, offline, read-only audit of existing MCP configs (never writes disk)."""
+    if not mcp_catalog.has_mcp_configs(root, include_user=include_user, home_dir=home_dir):
+        return ()
+
+    layout = config.detect_layout(root)
+    repo_layout = config.detect_layout(REPO_ROOT)
+    if (root / layout.mcp_catalog_rel).is_file():
+        catalog_root, catalog_layout = root, layout
+    elif (REPO_ROOT / repo_layout.mcp_catalog_rel).is_file():
+        catalog_root, catalog_layout = REPO_ROOT, repo_layout
+    else:
+        catalog_root, catalog_layout = root, layout
+    try:
+        catalog = mcp_catalog.load_mcp_catalog(catalog_root, layout=catalog_layout)
+    except mcp_catalog.McpCatalogError as exc:
+        cli_rel = (layout.runtime_rel / "cli.py").as_posix()
+        return (
+            Check(
+                "mcp-audit:catalog",
+                False,
+                str(exc),
+                f"Restore or fix {layout.mcp_catalog_rel.as_posix()} (`python {cli_rel} init`).",
+            ),
+        )
+
+    findings = mcp_catalog.audit_mcp_configs(
+        root,
+        catalog,
+        include_user=include_user,
+        home_dir=home_dir,
+    )
+    if not findings:
+        return (
+            Check(
+                "mcp-audit",
+                True,
+                "MCP config(s) audited passively with no policy violations",
+            ),
+        )
+    return tuple(
+        Check(
+            f"mcp-audit:{finding.category}",
+            finding.ok,
+            f"{finding.path}: {finding.message}",
+            finding.fix,
+        )
+        for finding in findings
+    )
+
+
 def run_checks(
     *,
     runner: Runner = verify.subprocess_runner,
@@ -673,6 +731,8 @@ def run_checks(
     version: Sequence[int] = (sys.version_info.major, sys.version_info.minor),
     executable: str = sys.executable,
     external: bool = False,
+    include_user_mcp: bool = False,
+    home_dir: Path | None = None,
 ) -> tuple[Check, ...]:
     target = config.resolve_config_path(root) if config_path is None else config_path
     harness_fallback = REPO_ROOT if external else None
@@ -709,6 +769,7 @@ def run_checks(
         if cfg.ecosystem.role:
             checks.append(check_ecosystem(root, cfg))
         checks += diagnose(cfg, runner=runner, which=which, root=root)
+    checks.extend(check_mcp_configs(root, include_user=include_user_mcp, home_dir=home_dir))
     return tuple(checks)
 
 
@@ -728,18 +789,21 @@ def main(
     which: Which = shutil.which,
     root: Path = REPO_ROOT,
     config_path: Path | None = None,
+    *,
+    home_dir: Path | None = None,
 ) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(prog="doctor.py", add_help=False)
     parser.add_argument("--repo-root", type=Path, default=None)
     parser.add_argument("--config", type=Path, default=None)
+    parser.add_argument("--include-user-mcp", action="store_true")
     try:
         parsed, unknown = parser.parse_known_args(args)
     except SystemExit:
-        print("usage: doctor.py [--repo-root DIR] [--config PATH]")
+        print("usage: doctor.py [--repo-root DIR] [--config PATH] [--include-user-mcp]")
         return 1
     if unknown:
-        print("usage: doctor.py [--repo-root DIR] [--config PATH]")
+        print("usage: doctor.py [--repo-root DIR] [--config PATH] [--include-user-mcp]")
         return 1
     effective_root = root if parsed.repo_root is None else parsed.repo_root
     effective_config = config_path if parsed.config is None else parsed.config
@@ -756,6 +820,8 @@ def main(
         root=effective_root,
         config_path=effective_config,
         external=external,
+        include_user_mcp=bool(parsed.include_user_mcp),
+        home_dir=home_dir,
     )
     print(render(checks))
     return 0 if all(check.ok for check in checks) else 1

@@ -1,7 +1,7 @@
 """Single gate for spec documents in specs/<feature>/ (stdlib only, Python >= 3.11).
 
 Self-contained on purpose: this file also ships byte-identical as plugin/scripts/validate_spec.py
-in the global OpenBot plugin, where no other harness module sits next to it.
+in the global plugin, where no other harness module sits next to it.
 
 Layout: specs/<feature>/{requirements.md, design.md, tasks.md, progress.md}. Only the phase files
 that exist are checked, so a Specify-phase spec may hold just requirements.md.
@@ -11,8 +11,8 @@ Spec folder rules:
   file, even a dotfile placeholder, is a spec and must follow the rules below.
 - Any other folder needs requirements.md (or bugfix.md for a bugfix spec): design.md, tasks.md or
   progress.md without it is an error, because the Specify phase comes first.
-- progress.md is a free-form log and bugfix.md has no fixed shape: neither is parsed, and tasks of
-  a bugfix spec are not cross-checked against requirement ids.
+- progress.md is a free-form log (optionally with structured Core State / Gates) and bugfix.md
+  has no fixed shape: tasks of a bugfix spec are not cross-checked against requirement ids.
 - Fenced code blocks are ignored in every file. Inline code spans are ignored when looking for the
   EARS keyword and for vague terms, so `--fast` or a quoted `SHALL` never counts as prose.
 
@@ -43,6 +43,8 @@ tasks.md:
 Usage:
   python scripts/harness/validate_spec.py --all            # every specs/*/ of the repository
   python scripts/harness/validate_spec.py specs/<feature>  # one spec folder (or a file in it)
+  python scripts/harness/validate_spec.py specs/<feature> --json  # spec-state.v1 JSON output
+  python scripts/harness/validate_spec.py --all --json            # spec-state-list.v1 JSON output
 The repository root is the first folder at or above the working directory that contains `.git`
 (the working directory itself when there is none). `--all` validates each specs/*/ folder of that
 root except names starting with `_` or `.` (templates) and passes when specs/ does not exist. A
@@ -70,6 +72,8 @@ from typing import cast
 
 USAGE = "usage: validate_spec.py --all | <spec-dir>"
 SPECS_DIRNAME = "specs"
+SYNC_DIR_ENV = "AI_HARNESS_SYNC_DIR"
+MAX_SYNC_LEDGER_BYTES = 65536
 SPEC_META_FILENAME = "spec.meta.json"
 SPEC_LOCK_FILENAME = ".spec-lock.json"
 HANDOFF_MAX_TOKENS = 1500
@@ -174,6 +178,9 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 REQUIREMENT_HEADING = re.compile(
     r"^###\s+(?:Requisito|Requirement)\b[ \t]*(?P<number>\d+)?", re.IGNORECASE
 )
+REQUIREMENT_TITLE_PREFIX = re.compile(
+    r"^(?:Requisito|Requirement)\b[ \t]*\d*[ \t]*[:\-–—]?[ \t]*", re.IGNORECASE
+)
 USER_STORY = re.compile(r"\*\*(?:História|Historia|User Story):\*\*", re.IGNORECASE)
 CRITERIA_HEADING = re.compile(
     r"^#{2,6}\s+(?:Critérios de Aceite|Criterios de Aceite|Acceptance Criteria)\b",
@@ -186,10 +193,17 @@ OUT_OF_SCOPE_HEADING = re.compile(
 SECURITY_HEADING = re.compile(
     r"^#{2,6}\s+" + SECTION_NUMBER + r"(?:Segurança|Seguranca|Threat Model)\b", re.IGNORECASE
 )
+DECISIONS_HEADING = re.compile(
+    r"^#{2,6}\s+" + SECTION_NUMBER + r"(?:Decisões|Decisoes|Decisions)\b", re.IGNORECASE
+)
+RECALL_HEADING = re.compile(r"^#{2,6}\s+" + SECTION_NUMBER + r"Recall\b", re.IGNORECASE)
+GATES_HEADING = re.compile(r"^#{2,6}\s+" + SECTION_NUMBER + r"Gates\b", re.IGNORECASE)
 HEADING = re.compile(r"^(?P<level>#{1,6})(?:\s|$)")
 NUMBERED_ITEM = re.compile(r"^\s*(?P<number>\d+)\.\s+(?P<text>.*)$")
+LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+(?P<text>.+)$")
 FENCE = re.compile(r"^\s*(?P<fence>`{3,}|~{3,})")
 CODE_SPAN = re.compile(r"(`+).+?\1")
+EARS_TRIGGER_KEYWORD = re.compile(r"\b(?:QUANDO|ENQUANTO|SE|ONDE|WHEN|WHILE|IF|WHERE)\b")
 EARS_KEYWORD = re.compile(r"\b(?:DEVEM?|SHALL)\b")
 STRUCTURAL_MARKERS = ("-", "*", "+", ">", "#", "`", "|", "<")
 
@@ -203,6 +217,7 @@ REQUIREMENTS_REF = re.compile(
 DEPENDS_REF = re.compile(
     r"^\s*(?:-\s+)?_?(?:Depende[ _]de|Depends[ _]on)\s*:\s*(?P<ids>.*?)_?\s*$", re.IGNORECASE
 )
+DEMO_REF = re.compile(r"^\s*(?:-\s+)?_?Demo\s*:\s*(?P<demo>.*?)_?\s*$", re.IGNORECASE)
 EXECUTOR_REF = re.compile(r"^\s*(?:-\s+)?_?Executor\s*:\s*(?P<value>.*?)_?\s*$", re.IGNORECASE)
 EXECUTOR_MAP: dict[str, str] = {
     "humano": "human",
@@ -211,6 +226,24 @@ EXECUTOR_MAP: dict[str, str] = {
     "agent": "agent",
 }
 ID = re.compile(r"\d+(?:\.\d+)*")
+PROBLEM_RE = re.compile(r"^(?P<file>(?:[A-Za-z]:)?[^:]+?):(?:(?P<line>\d+):)?\s*(?P<message>.*)$")
+TABLE_SEPARATOR_RE = re.compile(r"^\|(?:\s*:?-{2,}:?\s*\|)+\s*$")
+KV_FIELD_RE = re.compile(r"^\s*(?:[-*+]\s+)?\*\*(?P<key>[^:*]+):\*\*\s*(?P<value>.*)$")
+GATE_LINE_RE = re.compile(
+    r"^\s*-\s*\[(?P<box>[ xX~-])\]\s*Gate\s+(?P<id>[1-4])\b(?P<rest>.*)$", re.IGNORECASE
+)
+RECALL_DATE_RE = re.compile(r"^(?P<date>\d{4}-\d{2}-\d{2})\s*[-–—:]\s*(?P<summary>.+)$")
+ANTILOOP_COUNT_RE = re.compile(
+    r"(?:(?P<num>\d+)\s*(?:falha|failure|error|tentativa|attempt|retry)|count\s*[:=]\s*(?P<kv>\d+))",
+    re.IGNORECASE,
+)
+NONE_VALUE_RE = re.compile(r"^(?:nenhum|none|n/a)(?:\s*\(.*\))?$", re.IGNORECASE)
+GATE_PHASE_META: tuple[tuple[int, str, str], ...] = (
+    (1, "Specify", "Gate 1 (Specify)"),
+    (2, "Design", "Gate 2 (Design)"),
+    (3, "Tasks", "Gate 3 (Tasks)"),
+    (4, "Implement", "Gate 4 (Implement)"),
+)
 LEGACY_EXEMPT_SPECS: frozenset[str] = frozenset(
     {
         "api-contracts-and-multi-repo-harness",
@@ -302,6 +335,7 @@ class Requirement:
     line: int
     title: str
     has_story: bool = False
+    story: str = ""
     criteria: list[Criterion] = field(default_factory=lambda: [])
 
 
@@ -318,9 +352,11 @@ class Task:
     title: str
     done: bool = False
     optional: bool = False
+    state: str = " "
     executor: str = "agent"
     executor_line: int | None = None
     executor_raw: str | None = None
+    demo: str | None = None
     requirements: list[Reference] = field(default_factory=lambda: [])
     depends_on: list[Reference] = field(default_factory=lambda: [])
 
@@ -404,8 +440,9 @@ def parse_requirements(text: str) -> list[Requirement]:
             in_criteria = continuation_open = False
             if len(other.group("level")) <= 3:
                 current = None  # a section such as `## Fora de Escopo` ends the requirement
-        elif USER_STORY.search(line):
+        elif story_match := USER_STORY.search(line):
             current.has_story = True
+            current.story = line[story_match.end() :].strip()
             continuation_open = False
         elif in_criteria and (item := NUMBERED_ITEM.match(line)):
             current.criteria.append(Criterion(item.group("number"), number, item.group("text")))
@@ -505,12 +542,14 @@ def parse_tasks(text: str) -> list[Task]:
         if fenced:
             continue  # spec tools may append a JSON dependency graph in a code fence
         if match := TASK_LINE.match(line):
+            state_char = match.group("state")
             current = Task(
                 task_id=match.group("id"),
                 line=number,
                 title=match.group("title").strip(),
-                done=match.group("state") in "xX",
+                done=state_char in "xX",
                 optional=match.group("optional") == "*",
+                state=state_char,
             )
             tasks.append(current)
         elif HEADING.match(line):
@@ -525,9 +564,19 @@ def parse_tasks(text: str) -> list[Task]:
             raw_value = exe.group("value").strip()
             current.executor_line = number
             current.executor_raw = raw_value
-            normalized = EXECUTOR_MAP.get(raw_value.lower())
+            normalized = EXECUTOR_MAP.get(raw_value.strip("_").strip().lower())
             if normalized is not None:
                 current.executor = normalized
+        elif demo_match := DEMO_REF.match(line):
+            demo_text = demo_match.group("demo").strip()
+            if (
+                len(demo_text) >= 2
+                and demo_text.startswith("`")
+                and demo_text.endswith("`")
+                and demo_text.count("`") == 2
+            ):
+                demo_text = demo_text[1:-1].strip()
+            current.demo = demo_text or None
     return tasks
 
 
@@ -1980,14 +2029,1073 @@ def report(results: Mapping[str, Sequence[str]]) -> int:
     return 1 if failed else 0
 
 
-def validate_all(root: Path) -> int:
+def discover_specs(root: Path) -> list[Path]:
     specs_dir = root / SPECS_DIRNAME
+    if not specs_dir.is_dir():
+        return []
+    return sorted(
+        p for p in specs_dir.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))
+    )
+
+
+def _section_lines(text: str, heading_pattern: re.Pattern[str]) -> list[str]:
+    """Return non-fenced lines belonging to the first section matching `heading_pattern`."""
+    collected: list[str] = []
+    target_level: int | None = None
+    for _, line, fenced in iter_lines(text):
+        if fenced:
+            continue
+        if target_level is None:
+            if heading_pattern.match(line):
+                level_match = HEADING.match(line)
+                target_level = len(level_match.group("level")) if level_match else 2
+            continue
+        if (other := HEADING.match(line)) and len(other.group("level")) <= target_level:
+            break
+        collected.append(line)
+    return collected
+
+
+def _split_table_row(line: str) -> list[str]:
+    stripped = line.strip()
+    if not stripped.startswith("|"):
+        return []
+    parts = stripped.strip("|").split("|")
+    return [cell.strip() for cell in parts]
+
+
+def parse_out_of_scope(text: str) -> list[str]:
+    items: list[str] = []
+    continuation_open = False
+    for line in _section_lines(text, OUT_OF_SCOPE_HEADING):
+        if item := LIST_ITEM.match(line):
+            items.append(item.group("text").strip())
+            continuation_open = True
+        elif continuation_open and is_continuation(line):
+            items[-1] += " " + line.strip()
+        else:
+            continuation_open = False
+    return items
+
+
+def parse_decisions(text: str) -> list[dict[str, str]]:
+    decisions: list[dict[str, str]] = []
+    seen_header = False
+    for line in _section_lines(text, DECISIONS_HEADING):
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            continue
+        if TABLE_SEPARATOR_RE.match(stripped):
+            seen_header = True
+            continue
+        if not seen_header:
+            continue
+        cells = _split_table_row(stripped)
+        if not cells or not cells[0]:
+            continue
+        while len(cells) < 5:
+            cells.append("")
+        decisions.append(
+            {
+                "id": cells[0],
+                "summary": cells[1],
+                "date": cells[2],
+                "rationale": cells[3],
+                "rejectedAlternative": cells[4],
+            }
+        )
+    return decisions
+
+
+def parse_threats(text: str) -> dict[str, object]:
+    items: list[dict[str, str]] = []
+    uncovered_parts: list[str] = []
+    in_table = False
+    seen_separator = False
+    after_table = False
+    for line in _section_lines(text, SECURITY_HEADING):
+        stripped = line.strip()
+        if stripped.startswith("|"):
+            in_table = True
+            if TABLE_SEPARATOR_RE.match(stripped):
+                seen_separator = True
+                continue
+            if not seen_separator:
+                continue
+            cells = _split_table_row(stripped)
+            if not cells or not cells[0]:
+                continue
+            while len(cells) < 4:
+                cells.append("")
+            owasp_id = re.sub(r"`([^`]+)`", r"\1", cells[0]).strip()
+            items.append(
+                {
+                    "owaspId": owasp_id,
+                    "vector": cells[1],
+                    "control": cells[2],
+                    "verification": cells[3],
+                }
+            )
+            continue
+        if in_table and not stripped:
+            after_table = True
+            continue
+        if in_table and stripped:
+            after_table = True
+        if after_table and stripped and not stripped.startswith("#"):
+            uncovered_parts.append(stripped)
+    return {
+        "items": items,
+        "uncoveredNote": " ".join(uncovered_parts),
+    }
+
+
+def _clean_placeholder(value: str, default: str = "") -> str:
+    cleaned = value.strip()
+    if not cleaned or (cleaned.startswith("<") and cleaned.endswith(">")):
+        return default
+    return cleaned
+
+
+def _parse_gate_human_marker(rest: str, checked: bool, sensor: str) -> str:
+    if checked:
+        return "approved"
+    if match := re.search(r"\bhuman\s*[:=]\s*`?(approved|waiting|pending)`?", rest, re.IGNORECASE):
+        marker = match.group(1).lower()
+        if marker == "approved":
+            return "approved"
+        if marker == "waiting":
+            return "waiting"
+    return "waiting" if sensor == "pass" else "pending"
+
+
+def parse_progress(
+    text: str | None,
+    *,
+    gate_sensors: Mapping[int, str],
+) -> tuple[dict[str, object], str | None]:
+    """Parse progress.md tolerantly (supports legacy and empty/missing files)."""
+    core_state: dict[str, object] = {
+        "correlationId": "n/a",
+        "syncMode": "none",
+        "wave": "n/a",
+        "handoffOrigin": "n/a",
+        "peerSpec": "n/a",
+        "completed": [],
+        "inProgress": None,
+        "nextStep": "",
+    }
+    anti_loop: dict[str, object] = {"count": 0, "blockerNote": None}
+    recall: list[dict[str, str]] = []
+    last_updated = ""
+    explicit_phase: str | None = None
+    gate_lines: dict[int, tuple[bool, str]] = {}
+
+    if text is not None:
+        in_gates = False
+        in_recall = False
+        for _, line, fenced in iter_lines(text):
+            if fenced:
+                continue
+            if GATES_HEADING.match(line):
+                in_gates, in_recall = True, False
+                continue
+            if RECALL_HEADING.match(line):
+                in_gates, in_recall = False, True
+                continue
+            if HEADING.match(line):
+                in_gates = in_recall = False
+                continue
+
+            if in_gates:
+                if gate_match := GATE_LINE_RE.match(line):
+                    gate_id = int(gate_match.group("id"))
+                    gate_lines[gate_id] = (
+                        gate_match.group("box") in ("x", "X"),
+                        gate_match.group("rest"),
+                    )
+                continue
+
+            if in_recall:
+                if item := LIST_ITEM.match(line):
+                    entry = item.group("text").strip()
+                    if entry.startswith("<"):
+                        continue
+                    if date_match := RECALL_DATE_RE.match(entry):
+                        recall.append(
+                            {
+                                "date": date_match.group("date"),
+                                "summary": date_match.group("summary").strip(),
+                            }
+                        )
+                    elif entry:
+                        recall.append({"date": "", "summary": entry})
+                continue
+
+            if kv := KV_FIELD_RE.match(line):
+                key = kv.group("key").strip().lower()
+                raw_val = kv.group("value").strip()
+                if key in ("última atualização", "ultima atualizacao", "last updated"):
+                    last_updated = _clean_placeholder(raw_val, "")
+                elif key in ("fase atual", "current phase"):
+                    cleaned_phase = _clean_placeholder(raw_val, "")
+                    if cleaned_phase:
+                        explicit_phase = cleaned_phase.split()[0]
+                elif key == "correlation id":
+                    core_state["correlationId"] = _clean_placeholder(raw_val, "n/a")
+                elif key == "sync mode":
+                    cleaned_mode = _clean_placeholder(raw_val, "none")
+                    core_state["syncMode"] = "none" if "|" in cleaned_mode else cleaned_mode
+                elif key == "wave":
+                    core_state["wave"] = _clean_placeholder(raw_val, "n/a")
+                elif key in ("handoff origem", "handoff origin"):
+                    cleaned_origin = _clean_placeholder(raw_val, "n/a")
+                    core_state["handoffOrigin"] = (
+                        "n/a"
+                        if "|" in cleaned_origin or cleaned_origin.startswith("<")
+                        else cleaned_origin
+                    )
+                elif key in ("spec par", "peer spec"):
+                    cleaned_peer = _clean_placeholder(raw_val, "n/a")
+                    core_state["peerSpec"] = (
+                        "n/a"
+                        if "|" in cleaned_peer or cleaned_peer.startswith("<")
+                        else cleaned_peer
+                    )
+                elif key in ("concluído", "concluido", "completed"):
+                    cleaned_comp = _clean_placeholder(raw_val, "")
+                    if cleaned_comp and not NONE_VALUE_RE.match(cleaned_comp):
+                        core_state["completed"] = [
+                            part.strip() for part in cleaned_comp.split(",") if part.strip()
+                        ]
+                elif key in ("em andamento", "in progress"):
+                    cleaned_prog = _clean_placeholder(raw_val, "")
+                    if cleaned_prog and not NONE_VALUE_RE.match(cleaned_prog):
+                        core_state["inProgress"] = cleaned_prog
+                elif key in ("próximo passo", "proximo passo", "next step"):
+                    core_state["nextStep"] = _clean_placeholder(raw_val, "")
+                elif key in ("bloqueios e anti-loop", "bloqueios", "blockers"):
+                    cleaned_blk = _clean_placeholder(raw_val, "")
+                    if cleaned_blk and not NONE_VALUE_RE.match(cleaned_blk):
+                        count = 0
+                        if count_match := ANTILOOP_COUNT_RE.search(cleaned_blk):
+                            num_str = count_match.group("num") or count_match.group("kv")
+                            if num_str:
+                                count = int(num_str)
+                        anti_loop = {"count": count, "blockerNote": cleaned_blk}
+
+    parsed_gates: list[dict[str, object]] = []
+    for gate_id, _, _ in GATE_PHASE_META:
+        checked, rest = gate_lines.get(gate_id, (False, ""))
+        sensor = gate_sensors.get(gate_id, "pending")
+        human = _parse_gate_human_marker(rest, checked, sensor)
+        parsed_gates.append(
+            {
+                "id": gate_id,
+                "checked": checked,
+                "sensor": sensor,
+                "human": human,
+            }
+        )
+
+    return {
+        "lastUpdated": last_updated,
+        "coreState": core_state,
+        "gates": parsed_gates,
+        "antiLoop": anti_loop,
+        "recall": recall,
+    }, explicit_phase
+
+
+def read_sync_ledger(correlation_id: str) -> dict[str, object] | None:
+    """Read local spec_sync ledger safely; return None on any invalid/missing state."""
+    if (
+        not correlation_id
+        or correlation_id == "n/a"
+        or ".." in correlation_id
+        or not CORRELATION_ID_RE.fullmatch(correlation_id)
+    ):
+        return None
+    raw_dir = os.environ.get(SYNC_DIR_ENV, "").strip()
+    sync_dir = Path(raw_dir).expanduser() if raw_dir else Path.home() / ".ai-harness" / "sync"
+    try:
+        if sync_dir.is_symlink() or not sync_dir.is_dir():
+            return None
+        ledger_path = sync_dir / f"{correlation_id}.json"
+        if ledger_path.is_symlink() or not ledger_path.is_file():
+            return None
+        if ledger_path.resolve().parent != sync_dir.resolve():
+            return None
+        if ledger_path.stat().st_size > MAX_SYNC_LEDGER_BYTES:
+            return None
+        raw_bytes = ledger_path.read_bytes()
+        if len(raw_bytes) > MAX_SYNC_LEDGER_BYTES:
+            return None
+        parsed: object = json.loads(raw_bytes.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    ledger = cast(dict[str, object], parsed)
+    if ledger.get("correlation_id", correlation_id) != correlation_id:
+        return None
+    return ledger
+
+
+def parse_validation_error(problem: str) -> dict[str, object]:
+    if match := PROBLEM_RE.match(problem):
+        line_raw = match.group("line")
+        return {
+            "file": match.group("file"),
+            "line": int(line_raw) if line_raw is not None else None,
+            "message": match.group("message"),
+        }
+    return {"file": "", "line": None, "message": problem}
+
+
+def _criterion_keyword(text: str) -> str:
+    prose = CODE_SPAN.sub(" ", text)
+    if trig := EARS_TRIGGER_KEYWORD.search(prose):
+        return trig.group(0)
+    if kw := EARS_KEYWORD.search(prose):
+        return kw.group(0)
+    return ""
+
+
+def _task_matches_in_progress(task_id: str, in_progress: str | None) -> bool:
+    if not in_progress:
+        return False
+    return re.search(rf"(?<![\w.]){re.escape(task_id)}(?![\w.])", in_progress) is not None
+
+
+def _compute_phase(
+    *,
+    dir_exists: bool,
+    not_started: bool,
+    has_req_or_bugfix: bool,
+    req_has_errors: bool,
+    has_design: bool,
+    has_tasks: bool,
+    tasks_data: Sequence[Mapping[str, object]],
+    gate3_human: str,
+    gate4_human: str,
+    has_verdict_pass: bool,
+    explicit_phase: str | None,
+) -> str:
+    if not dir_exists or not_started:
+        return "NotStarted"
+    if not has_req_or_bugfix or req_has_errors or (not has_design and not has_tasks):
+        return "Specify"
+    if not has_tasks:
+        return "Design"
+    mandatory = [t for t in tasks_data if not bool(t["optional"])]
+    if mandatory and all(t["status"] == "done" for t in mandatory):
+        if has_verdict_pass and gate4_human == "approved":
+            return "Done"
+        return "Review"
+    any_started = any(t["status"] in ("done", "in_progress") for t in tasks_data)
+    if not any_started and gate3_human != "approved":
+        if explicit_phase == "Implement":
+            return "Implement"
+        return "Tasks"
+    if explicit_phase == "Tasks" and not any_started and gate3_human != "approved":
+        return "Tasks"
+    return "Implement"
+
+
+# === XREPO_SPEC_STATE_HELPERS ===
+MAX_XREPO_META_BYTES = 65536
+MAX_HANDOFF_BYTES = 262144
+_META_PUBLIC_KEYS = (
+    "schema_version",
+    "correlation_id",
+    "role",
+    "interaction_class",
+    "topology_mode",
+    "touched_edges",
+    "target_contract_digest",
+    "base_contract_digest",
+    "security_threat_delta",
+    "wave_stage",
+    "canary_digest",
+    "conformance_profile",
+    "rollback_order",
+    "valid",
+    "error",
+)
+
+
+def compute_waiting_human(
+    tasks_out: Sequence[Mapping[str, object]],
+    core_state: Mapping[str, object],
+) -> dict[str, object]:
+    """Compute waitingHuman state for mandatory ready or blocking human tasks."""
+    status_by_id: dict[str, str] = {}
+    slice_by_id: dict[str, str] = {}
+    dependents_unfinished: set[str] = set()
+    for task in tasks_out:
+        tid = str(task["id"])
+        status_by_id[tid] = str(task["status"])
+        slice_by_id[tid] = str(task.get("sliceId", ""))
+    for task in tasks_out:
+        if str(task["status"]) != "done":
+            for dep in cast(Sequence[object], task.get("dependsOn", ())):
+                dependents_unfinished.add(str(dep))
+
+    pending_ids: list[str] = []
+    for task in tasks_out:
+        if bool(task.get("optional")):
+            continue
+        if str(task.get("status")) == "done":
+            continue
+        if str(task.get("executor", "agent")) != "human":
+            continue
+        tid = str(task["id"])
+        deps = [str(d) for d in cast(Sequence[object], task.get("dependsOn", ()))]
+        deps_ready = all(status_by_id.get(d) == "done" for d in deps)
+        if deps_ready or tid in dependents_unfinished:
+            pending_ids.append(tid)
+
+    active = bool(pending_ids)
+    blocking_wave: str | None = None
+    if active:
+        first_slice = slice_by_id.get(pending_ids[0], "")
+        if first_slice:
+            blocking_wave = first_slice
+        else:
+            wave_val = str(core_state.get("wave", "n/a"))
+            blocking_wave = wave_val if wave_val and wave_val != "n/a" else None
+    return {
+        "active": active,
+        "pendingTaskIds": pending_ids,
+        "blockingWave": blocking_wave,
+    }
+
+
+def _read_bounded_json_dict(
+    path: Path,
+    expected_parent: Path,
+    root: Path,
+    *,
+    max_bytes: int = MAX_XREPO_META_BYTES,
+) -> tuple[bool, dict[str, object] | None, str | None]:
+    """Read JSON object without following symlinks or escaping `expected_parent`/`root`."""
+    try:
+        if path.is_symlink() or os.path.islink(path) or _has_symlink_between(root, path):
+            return True, None, "symlink rejected"
+        if not path.exists():
+            return False, None, None
+        if expected_parent.is_symlink() or root.is_symlink():
+            return True, None, "symlink rejected"
+        resolved = path.resolve()
+        parent_resolved = expected_parent.resolve()
+        root_resolved = root.resolve()
+        if resolved.parent != parent_resolved:
+            return True, None, "path traversal rejected"
+        try:
+            resolved.relative_to(root_resolved)
+        except ValueError:
+            return True, None, "path outside repository root"
+        if not path.is_file():
+            return True, None, "not a regular file"
+        if path.stat().st_size > max_bytes:
+            return True, None, f"file exceeds {max_bytes} bytes"
+        raw_bytes = path.read_bytes()
+        if len(raw_bytes) > max_bytes:
+            return True, None, f"file exceeds {max_bytes} bytes"
+        parsed: object = json.loads(raw_bytes.decode("utf-8"))
+    except UnicodeDecodeError:
+        return True, None, "invalid UTF-8"
+    except json.JSONDecodeError:
+        return True, None, "invalid JSON"
+    except OSError:
+        return True, None, "unreadable file"
+    if not isinstance(parsed, dict):
+        return True, None, "expected JSON object"
+    return True, cast(dict[str, object], parsed), None
+
+
+def _opt_str(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _string_list(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in cast(list[object], value)]
+
+
+def read_spec_meta(spec_dir: Path, root: Path) -> dict[str, object] | None:
+    """Safely read `spec.meta.json`; return None when absent."""
+    exists, data, err = _read_bounded_json_dict(spec_dir / "spec.meta.json", spec_dir, root)
+    if not exists:
+        return None
+    if err is not None or data is None:
+        return {
+            "schema_version": None,
+            "correlation_id": None,
+            "role": None,
+            "interaction_class": None,
+            "topology_mode": None,
+            "touched_edges": [],
+            "target_contract_digest": None,
+            "base_contract_digest": None,
+            "security_threat_delta": None,
+            "wave_stage": None,
+            "canary_digest": None,
+            "conformance_profile": None,
+            "rollback_order": [],
+            "valid": False,
+            "error": err or "invalid spec.meta.json",
+        }
+    schema_version = _opt_str(data.get("schema_version"))
+    valid = schema_version == "xrepo-spec-meta-v1"
+    error = None if valid else "invalid schema_version"
+    meta: dict[str, object] = dict(data)
+    meta["schema_version"] = schema_version
+    meta["correlation_id"] = _opt_str(data.get("correlation_id"))
+    meta["role"] = _opt_str(data.get("role"))
+    meta["interaction_class"] = _opt_str(data.get("interaction_class"))
+    meta["topology_mode"] = _opt_str(data.get("topology_mode"))
+    meta["touched_edges"] = _string_list(data.get("touched_edges"))
+    meta["target_contract_digest"] = _opt_str(data.get("target_contract_digest"))
+    meta["base_contract_digest"] = _opt_str(data.get("base_contract_digest"))
+    meta["security_threat_delta"] = _opt_str(data.get("security_threat_delta"))
+    meta["wave_stage"] = _opt_str(data.get("wave_stage"))
+    meta["canary_digest"] = _opt_str(data.get("canary_digest"))
+    meta["conformance_profile"] = _opt_str(data.get("conformance_profile"))
+    meta["rollback_order"] = _string_list(data.get("rollback_order"))
+    meta["valid"] = valid
+    meta["error"] = error
+    return meta
+
+
+def _project_meta_public(meta_obj: Mapping[str, object]) -> dict[str, object]:
+    return {key: meta_obj.get(key) for key in _META_PUBLIC_KEYS}
+
+
+def _normalize_lock_edge(edge_name: str, raw: Mapping[str, object]) -> dict[str, object]:
+    return {
+        "edge": edge_name,
+        "owner_repo": _opt_str(raw.get("owner_repo")),
+        "interaction_class": _opt_str(raw.get("interaction_class")),
+        "sealed_stage": _opt_str(raw.get("sealed_stage")),
+        "contract_digest": _opt_str(raw.get("contract_digest")),
+        "anchor_ref": _opt_str(raw.get("anchor_ref")),
+        "updated_at": _opt_str(raw.get("updated_at")),
+    }
+
+
+def read_spec_lock(root: Path) -> dict[str, object] | None:
+    """Safely read `.spec-lock.json` at repository root; return None when absent."""
+    exists, data, err = _read_bounded_json_dict(root / ".spec-lock.json", root, root)
+    if not exists:
+        return None
+    if err is not None or data is None:
+        return {
+            "schema_version": None,
+            "edges": [],
+            "valid": False,
+            "error": err or "invalid .spec-lock.json",
+        }
+    schema_version = _opt_str(data.get("schema_version"))
+    edges_raw = data.get("edges")
+    edges_out: list[dict[str, object]] = []
+    edges_valid = True
+    if isinstance(edges_raw, dict):
+        for edge_key, edge_val in sorted(cast(dict[object, object], edges_raw).items()):
+            if not isinstance(edge_val, dict):
+                edges_valid = False
+                break
+            edges_out.append(
+                _normalize_lock_edge(str(edge_key), cast(Mapping[str, object], edge_val))
+            )
+    elif isinstance(edges_raw, list):
+        for item in cast(list[object], edges_raw):
+            if not isinstance(item, dict):
+                edges_valid = False
+                break
+            item_map = cast(Mapping[str, object], item)
+            edge_name = str(item_map.get("edge", ""))
+            if not edge_name:
+                edges_valid = False
+                break
+            edges_out.append(_normalize_lock_edge(edge_name, item_map))
+    else:
+        edges_valid = False
+
+    valid = schema_version == "xrepo-lock-v1" and edges_valid
+    error: str | None = None
+    if schema_version != "xrepo-lock-v1":
+        error = "invalid schema_version"
+    elif not edges_valid:
+        error = "invalid edges"
+    return {
+        "schema_version": schema_version,
+        "edges": edges_out if edges_valid else [],
+        "valid": valid,
+        "error": error,
+    }
+
+
+def scan_handoffs(
+    spec_dir: Path,
+    root: Path,
+    expected_digest: str | None,
+) -> list[dict[str, object]]:
+    """Scan direct `handoff-*.md` files safely without following symlinks or escaping."""
+    if (
+        not spec_dir.is_dir()
+        or spec_dir.is_symlink()
+        or root.is_symlink()
+        or _has_symlink_between(root, spec_dir)
+    ):
+        return []
+    try:
+        spec_resolved = spec_dir.resolve()
+        root_resolved = root.resolve()
+        spec_resolved.relative_to(root_resolved)
+    except (OSError, ValueError):
+        return []
+
+    handoffs: list[dict[str, object]] = []
+    try:
+        entries = sorted(spec_dir.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return []
+
+    for candidate in entries:
+        name = candidate.name
+        if not (name.startswith("handoff-") and name.endswith(".md")):
+            continue
+        try:
+            if candidate.is_symlink():
+                continue
+            cand_resolved = candidate.resolve()
+            if cand_resolved.parent != spec_resolved:
+                continue
+            cand_resolved.relative_to(root_resolved)
+            if not candidate.is_file():
+                continue
+            if candidate.stat().st_size > MAX_HANDOFF_BYTES:
+                continue
+            raw_bytes = candidate.read_bytes()
+            if len(raw_bytes) > MAX_HANDOFF_BYTES:
+                continue
+            text = raw_bytes.decode("utf-8-sig")
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+
+        norm = text.replace("\r\n", "\n").replace("\r", "\n")
+        est = estimate_tokens(norm)
+        digests = sorted(set(HANDOFF_DIGEST_RE.findall(norm)))
+        digest_matches: bool | None
+        if expected_digest:
+            digest_matches = bool(digests) and all(d == expected_digest for d in digests)
+        else:
+            digest_matches = None
+        handoffs.append(
+            {
+                "filename": name,
+                "uri": display(candidate, root),
+                "estimatedTokens": est,
+                "withinBudget": est <= HANDOFF_MAX_TOKENS,
+                "digests": digests,
+                "digestMatches": digest_matches,
+            }
+        )
+    return handoffs
+
+
+def build_cross_repo_state(
+    spec_dir: Path,
+    root: Path,
+    *,
+    _meta: dict[str, object] | None = None,
+    _lock: dict[str, object] | None = None,
+    _preloaded: bool = False,
+) -> dict[str, object] | None:
+    """Build `crossRepo` projection or None when neither meta nor lock exists."""
+    meta_obj = _meta if _preloaded else read_spec_meta(spec_dir, root)
+    lock_obj = _lock if _preloaded else read_spec_lock(root)
+    if meta_obj is None and lock_obj is None:
+        return None
+    expected_digest: str | None = None
+    if meta_obj is not None and bool(meta_obj.get("valid")):
+        raw_target = meta_obj.get("target_contract_digest")
+        if isinstance(raw_target, str) and JCS_DIGEST_RE.fullmatch(raw_target):
+            expected_digest = raw_target
+    return {
+        "meta": _project_meta_public(meta_obj) if meta_obj is not None else None,
+        "lock": lock_obj,
+        "handoffs": scan_handoffs(spec_dir, root, expected_digest),
+    }
+
+
+def build_risk_tier_state(spec_dir: Path, root: Path) -> dict[str, object] | None:
+    """Project canonical fail-closed `evaluate_risk_tier` into `spec-state.v1`."""
+    meta_path = spec_dir / SPEC_META_FILENAME
+    if not meta_path.exists() and not meta_path.is_symlink() and not os.path.islink(meta_path):
+        return None
+    result = evaluate_risk_tier(spec_dir, root=root)
+    return {
+        "tier": result.tier,
+        "preconditions": [
+            {"id": p.id, "passed": p.passed, "detail": p.detail} for p in result.preconditions
+        ],
+        "collapsedGates": [1, 2, 3] if result.tier == RISK_TIER_HOTL else [],
+    }
+
+
+def build_spec_state(
+    target: Path,
+    root: Path,
+    label: str | None = None,
+    *,
+    available_features: Sequence[str] | None = None,
+    missing_raw: str | None = None,
+) -> dict[str, object]:
+    """Build deterministic `spec-state.v1` dictionary for one spec folder."""
+    resolved_label = display(target, root) if label is None else label
+    features = (
+        list(available_features)
+        if available_features is not None
+        else [p.name for p in discover_specs(root)]
+    )
+    dir_exists = target.is_dir()
+    not_started = dir_exists and is_not_started(target)
+
+    files_meta: dict[str, dict[str, object]] = {
+        key: {
+            "filename": filename,
+            "exists": dir_exists and (target / filename).is_file(),
+            "uri": f"{resolved_label}/{filename}",
+        }
+        for key, filename in (
+            ("req", "requirements.md"),
+            ("des", "design.md"),
+            ("tsk", "tasks.md"),
+            ("prog", "progress.md"),
+        )
+    }
+
+    if not dir_exists:
+        raw_ref = resolved_label
+        if missing_raw is not None:
+            missing_path = Path(missing_raw)
+            if not missing_path.is_absolute():
+                missing_path = root / missing_path
+            raw_ref = display(missing_path, root)
+        problems = [f"{raw_ref}: spec folder does not exist"]
+        empty_progress, _ = parse_progress(
+            None, gate_sensors={1: "pending", 2: "pending", 3: "pending", 4: "pending"}
+        )
+        gates_list = [
+            {"id": gid, "phase": gphase, "sensor": "pending", "human": "pending", "label": glabel}
+            for gid, gphase, glabel in GATE_PHASE_META
+        ]
+        return {
+            "schemaVersion": 1,
+            "feature": target.name or Path(raw_ref).name,
+            "availableFeatures": features,
+            "phase": "NotStarted",
+            "validatorPassed": False,
+            "validationErrors": [parse_validation_error(p) for p in problems],
+            "files": files_meta,
+            "gates": gates_list,
+            "requirements": [],
+            "outOfScope": [],
+            "decisions": [],
+            "threats": {"items": [], "uncoveredNote": ""},
+            "tasks": [],
+            "progress": empty_progress,
+            "waitingHuman": {"active": False, "pendingTaskIds": [], "blockingWave": None},
+            "riskTier": None,
+            "crossRepo": None,
+            "sync": None,
+            "finalChecks": {
+                "mandatoryTasksTotal": 0,
+                "mandatoryTasksDone": 0,
+                "hasIndependentVerdictPass": False,
+            },
+        }
+
+    texts: dict[str, str] = {}
+    decode_errors: dict[str, str] = {}
+    for filename in ("requirements.md", "design.md", "tasks.md", "progress.md"):
+        file_path = target / filename
+        if file_path.is_file():
+            try:
+                texts[filename] = read_document(file_path)
+            except UnicodeDecodeError:
+                decode_errors[filename] = (
+                    f"{resolved_label}/{filename}: not valid UTF-8 text; save it as UTF-8"
+                )
+
+    problems: list[str] = []
+    req_problems: list[str] = []
+    des_problems: list[str] = []
+    tsk_problems: list[str] = []
+    review_problems: list[str] = []
+
+    known_req_ids: set[str] | None = None
+    parsed_reqs: list[Requirement] = []
+    out_of_scope: list[str] = []
+    has_req = (target / "requirements.md").is_file()
+    has_bugfix = (target / "bugfix.md").is_file()
+
+    if not not_started:
+        if has_req:
+            if "requirements.md" in decode_errors:
+                req_problems.append(decode_errors["requirements.md"])
+            elif "requirements.md" in texts:
+                req_text = texts["requirements.md"]
+                req_problems, known_req_ids = validate_requirements_text(
+                    req_text, f"{resolved_label}/requirements.md"
+                )
+                parsed_reqs = parse_requirements(req_text)
+                out_of_scope = parse_out_of_scope(req_text)
+        elif not has_bugfix:
+            req_problems.append(
+                f"{resolved_label}: requirements.md is missing (bugfix specs use bugfix.md); "
+                "write the Specify phase before design.md, tasks.md or progress.md"
+            )
+        problems.extend(req_problems)
+
+    decisions: list[dict[str, str]] = []
+    threats: dict[str, object] = {"items": [], "uncoveredNote": ""}
+    has_design = (target / "design.md").is_file()
+    if has_design:
+        if "design.md" in decode_errors:
+            des_problems.append(decode_errors["design.md"])
+        elif "design.md" in texts:
+            des_text = texts["design.md"]
+            des_problems = validate_design_text(des_text, f"{resolved_label}/design.md")
+            decisions = parse_decisions(des_text)
+            threats = parse_threats(des_text)
+        problems.extend(des_problems)
+
+    parsed_tasks: list[Task] = []
+    has_tasks = (target / "tasks.md").is_file()
+    if has_tasks:
+        if "tasks.md" in decode_errors:
+            tsk_problems.append(decode_errors["tasks.md"])
+        elif "tasks.md" in texts:
+            tsk_text = texts["tasks.md"]
+            tsk_problems = validate_tasks_text(
+                tsk_text, known_req_ids, f"{resolved_label}/tasks.md"
+            )
+            parsed_tasks = parse_tasks(tsk_text)
+            if not tsk_problems:
+                review_problems = validate_review_marker(target, parsed_tasks, resolved_label)
+        problems.extend(tsk_problems)
+        problems.extend(review_problems)
+
+    if not not_started:
+        xrepo_meta_problems, xrepo_meta_obj = validate_spec_meta(target, root, resolved_label)
+        problems.extend(xrepo_meta_problems)
+        expected_handoff_digest = ""
+        if xrepo_meta_obj is not None:
+            raw_td = xrepo_meta_obj.get("target_contract_digest")
+            if isinstance(raw_td, str) and JCS_DIGEST_RE.fullmatch(raw_td) is not None:
+                expected_handoff_digest = raw_td
+        for handoff_path in sorted(target.glob("handoff-*.md")):
+            problems.extend(
+                validate_handoff_file(
+                    handoff_path, expected_handoff_digest, f"{resolved_label}/{handoff_path.name}"
+                )
+            )
+        lock_file = root / SPEC_LOCK_FILENAME
+        if lock_file.exists() or lock_file.is_symlink() or os.path.islink(lock_file):
+            xrepo_lock_problems, xrepo_lock_obj = validate_spec_lock(root)
+            problems.extend(xrepo_lock_problems)
+            if xrepo_meta_obj is not None and xrepo_lock_obj is not None:
+                problems.extend(
+                    _check_stale_base_digest(
+                        xrepo_meta_obj, xrepo_lock_obj, f"{resolved_label}/{SPEC_META_FILENAME}"
+                    )
+                )
+
+    progress_text = texts.get("progress.md")
+    has_verdict_pass = (
+        has_valid_review_verdict(progress_text) if progress_text is not None else False
+    )
+
+    if not_started:
+        gate1_sensor = "pending"
+    elif has_req or not has_bugfix:
+        gate1_sensor = "fail" if req_problems else "pass"
+    else:
+        gate1_sensor = "pass"
+
+    gate2_sensor = ("fail" if des_problems else "pass") if has_design else "pending"
+    gate3_sensor = ("fail" if tsk_problems else "pass") if has_tasks else "pending"
+
+    mandatory_tasks = [t for t in parsed_tasks if not t.optional]
+    if has_tasks and not tsk_problems and mandatory_tasks and all(t.done for t in mandatory_tasks):
+        gate4_sensor = "fail" if review_problems else "pass"
+    else:
+        gate4_sensor = "pending"
+
+    gate_sensors = {1: gate1_sensor, 2: gate2_sensor, 3: gate3_sensor, 4: gate4_sensor}
+    progress_obj, explicit_phase = parse_progress(progress_text, gate_sensors=gate_sensors)
+    progress_gates = cast(list[dict[str, object]], progress_obj["gates"])
+    gates_out = [
+        {
+            "id": gid,
+            "phase": gphase,
+            "sensor": str(pg["sensor"]),
+            "human": str(pg["human"]),
+            "label": glabel,
+        }
+        for (gid, gphase, glabel), pg in zip(GATE_PHASE_META, progress_gates, strict=True)
+    ]
+
+    core_state = cast(dict[str, object], progress_obj["coreState"])
+    in_progress_val = cast(str | None, core_state.get("inProgress"))
+
+    top_titles: dict[str, str] = {}
+    for task in parsed_tasks:
+        if "." not in task.task_id and task.task_id not in top_titles:
+            top_titles[task.task_id] = task.title
+
+    tasks_out: list[dict[str, object]] = []
+    criterion_coverage: dict[str, list[str]] = {}
+    for task in parsed_tasks:
+        slice_id = task.task_id.split(".", 1)[0]
+        parent_title = top_titles.get(slice_id, "")
+        slice_title = f"{slice_id}. {parent_title}" if parent_title else f"{slice_id}."
+        if task.state in ("x", "X"):
+            status = "done"
+        elif task.state in ("-", "~") or _task_matches_in_progress(task.task_id, in_progress_val):
+            status = "in_progress"
+        else:
+            status = "todo"
+
+        req_refs = [ref.target for ref in task.requirements]
+        for req_ref in req_refs:
+            bucket = criterion_coverage.setdefault(req_ref, [])
+            if task.task_id not in bucket:
+                bucket.append(task.task_id)
+
+        tasks_out.append(
+            {
+                "id": task.task_id,
+                "sliceId": slice_id,
+                "sliceTitle": slice_title,
+                "title": task.title,
+                "status": status,
+                "optional": task.optional,
+                "executor": task.executor,
+                "requirements": req_refs,
+                "dependsOn": [ref.target for ref in task.depends_on],
+                "demo": task.demo,
+            }
+        )
+
+    requirements_out: list[dict[str, object]] = []
+    for req in parsed_reqs:
+        req_id = req.number or "?"
+        cleaned_title = REQUIREMENT_TITLE_PREFIX.sub("", req.title).strip() or req.title
+        criteria_out = [
+            {
+                "id": f"{req_id}.{crit.number}",
+                "keyword": _criterion_keyword(crit.text),
+                "text": crit.text,
+                "coveredByTasks": criterion_coverage.get(f"{req_id}.{crit.number}", []),
+            }
+            for crit in req.criteria
+        ]
+        requirements_out.append(
+            {
+                "id": req_id,
+                "number": int(req.number) if req.number is not None else None,
+                "title": cleaned_title,
+                "story": req.story,
+                "criteria": criteria_out,
+            }
+        )
+
+    correlation_id = str(core_state.get("correlationId", "n/a"))
+    sync_data = read_sync_ledger(correlation_id)
+    waiting_human = compute_waiting_human(tasks_out, core_state)
+    meta_obj = read_spec_meta(target, root)
+    lock_obj = read_spec_lock(root)
+    cross_repo = build_cross_repo_state(
+        target,
+        root,
+        _meta=meta_obj,
+        _lock=lock_obj,
+        _preloaded=True,
+    )
+    risk_tier = build_risk_tier_state(target, root)
+
+    mandatory_out = [t for t in tasks_out if not bool(t["optional"])]
+    mandatory_done_count = sum(1 for t in mandatory_out if t["status"] == "done")
+
+    phase = _compute_phase(
+        dir_exists=dir_exists,
+        not_started=not_started,
+        has_req_or_bugfix=has_req or has_bugfix,
+        req_has_errors=bool(req_problems),
+        has_design=has_design,
+        has_tasks=has_tasks,
+        tasks_data=tasks_out,
+        gate3_human=str(gates_out[2]["human"]),
+        gate4_human=str(gates_out[3]["human"]),
+        has_verdict_pass=has_verdict_pass,
+        explicit_phase=explicit_phase,
+    )
+
+    return {
+        "schemaVersion": 1,
+        "feature": target.resolve().name,
+        "availableFeatures": features,
+        "phase": phase,
+        "validatorPassed": not problems,
+        "validationErrors": [parse_validation_error(p) for p in problems],
+        "files": files_meta,
+        "gates": gates_out,
+        "requirements": requirements_out,
+        "outOfScope": out_of_scope,
+        "decisions": decisions,
+        "threats": threats,
+        "tasks": tasks_out,
+        "progress": progress_obj,
+        "waitingHuman": waiting_human,
+        "riskTier": risk_tier,
+        "crossRepo": cross_repo,
+        "sync": sync_data,
+        "finalChecks": {
+            "mandatoryTasksTotal": len(mandatory_out),
+            "mandatoryTasksDone": mandatory_done_count,
+            "hasIndependentVerdictPass": has_verdict_pass,
+        },
+    }
+
+
+def validate_all(root: Path, *, as_json: bool = False) -> int:
+    specs_dir = root / SPECS_DIRNAME
+    if as_json:
+        specs = discover_specs(root)
+        available = [spec.name for spec in specs]
+        states = [
+            build_spec_state(spec, root, display(spec, root), available_features=available)
+            for spec in specs
+        ]
+        all_passed = all(bool(state["validatorPassed"]) for state in states)
+        envelope: dict[str, object] = {
+            "schemaVersion": 1,
+            "validatorPassed": all_passed,
+            "specs": states,
+        }
+        print(json.dumps(envelope, ensure_ascii=False))
+        return 0 if all_passed else 1
     lock_file = root / SPEC_LOCK_FILENAME
     lock_problems: list[str] = []
     if lock_file.exists() or lock_file.is_symlink() or os.path.islink(lock_file):
         lock_problems, _ = validate_spec_lock(root)
     index_problems = validate_ecosystem_index(root)
-
     if not specs_dir.is_dir():
         if not lock_problems and not index_problems:
             print(
@@ -2000,9 +3108,7 @@ def validate_all(root: Path) -> int:
         if index_problems:
             extra_results[ECOSYSTEM_INDEX_REL.as_posix()] = index_problems
         return report(extra_results)
-    specs = sorted(
-        p for p in specs_dir.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))
-    )
+    specs = discover_specs(root)
     if not specs:
         if not lock_problems and not index_problems:
             print(f"SPECS VALID: no spec folders in {display(specs_dir, root)}; nothing to check")
@@ -2033,9 +3139,17 @@ def _resolve_spec_target(raw: str, root: Path) -> Path | None:
     return target if target.is_dir() else None
 
 
-def validate_one(raw: str, root: Path) -> int:
-    target = _resolve_spec_target(raw, root)
-    if target is None:
+def validate_one(raw: str, root: Path, *, as_json: bool = False) -> int:
+    target = Path(raw)
+    if not target.is_absolute() and not target.exists():
+        target = root / target  # a relative path may be relative to the repository root
+    if target.is_file():
+        target = target.parent
+    if as_json:
+        state = build_spec_state(target, root, missing_raw=raw)
+        print(json.dumps(state, ensure_ascii=False))
+        return 0 if bool(state["validatorPassed"]) else 1
+    if not target.is_dir():
         print(f"SPEC INVALID: {raw} does not exist")
         print(f"  looked in the working directory and under {root.as_posix()}")
         return 1
@@ -2282,8 +3396,6 @@ def main(argv: Sequence[str] | None = None, root: Path | None = None) -> int:
     if args in (["-h"], ["--help"]):
         print(USAGE)
         return 0
-    if args and args[0] == "--seal-lock":
-        return _dispatch_seal_lock(args, root)
     if "--seal-lock" in args:
         return _dispatch_seal_lock(args, root)
     if "--render-ecosystem-index" in args or "--check-ecosystem-index" in args:
@@ -2292,19 +3404,39 @@ def main(argv: Sequence[str] | None = None, root: Path | None = None) -> int:
         return _dispatch_emit_handoff(args, root)
     if "--risk-tier" in args:
         return _dispatch_risk_tier(args, root)
-    if len(args) != 1 or (args[0].startswith("-") and args[0] != "--all"):
-        print(f"SPEC USAGE ERROR: expected `--all` or one spec folder, got {args}")
+    as_json = False
+    filtered: list[str] = []
+    for arg in args:
+        if arg == "--json" and not as_json:
+            as_json = True
+        else:
+            filtered.append(arg)
+    if len(filtered) != 1 or (filtered[0].startswith("-") and filtered[0] != "--all"):
+        usage_err = f"SPEC USAGE ERROR: expected `--all` or one spec folder, got {args}"
+        if as_json:
+            print(
+                json.dumps(
+                    {
+                        "schemaVersion": 1,
+                        "validatorPassed": False,
+                        "error": usage_err,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 1
+        print(usage_err)
         print(USAGE)
         return 1
     repo_root = find_repo_root(Path.cwd()) if root is None else root
-    if args[0] == "--all":
-        return validate_all(repo_root)
-    return validate_one(args[0], repo_root)
+    if filtered[0] == "--all":
+        return validate_all(repo_root, as_json=as_json)
+    return validate_one(filtered[0], repo_root, as_json=as_json)
 
 
 if __name__ == "__main__":
-    # Spec text may hold characters a legacy Windows code page cannot encode: escape, never crash.
+    # Always emit UTF-8 on stdout so Windows cp1252 never corrupts `--json` PT-BR output.
     reconfigure = getattr(sys.stdout, "reconfigure", None)
     if callable(reconfigure):
-        reconfigure(errors="backslashreplace")
+        reconfigure(encoding="utf-8", errors="backslashreplace")
     sys.exit(main())

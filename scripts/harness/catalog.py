@@ -13,11 +13,12 @@ import re
 import sys
 import tomllib
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
 import config
+import mcp_catalog
 from config import Catalog, ConfigError
 
 SOURCE_ROOT = config.REPO_ROOT
@@ -127,6 +128,20 @@ class CatalogError(ValueError):
     """Catalog discovery or read-only target inspection failed."""
 
 
+def _default_trifecta_audit() -> dict[str, object]:
+    return {
+        "reads_private_data": False,
+        "ingests_untrusted_content": False,
+        "external_egress_or_write": False,
+        "lethal_trifecta": False,
+        "contributors": {
+            "reads_private_data": [],
+            "ingests_untrusted_content": [],
+            "external_egress_or_write": [],
+        },
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class CatalogRecommendation:
     """Deterministic recommendation produced by inspecting a target repository."""
@@ -136,6 +151,8 @@ class CatalogRecommendation:
     skills: tuple[str, ...]
     reasons: dict[str, str]
     suggested_command: str
+    recommended_mcps: tuple[dict[str, object], ...] = ()
+    trifecta_audit: dict[str, object] = field(default_factory=_default_trifecta_audit)
 
 
 @dataclass(frozen=True, slots=True)
@@ -549,6 +566,23 @@ def _compute_profile(raw_packs: Sequence[str], signals: _TargetSignals) -> int:
     return 3
 
 
+def _pack_recommended_mcps(source: Path, packs: Sequence[str]) -> dict[str, tuple[str, ...]]:
+    pack_mcps: dict[str, tuple[str, ...]] = {}
+    for pack_name in packs:
+        if pack_name not in config.SUPPORTED_PACKS:
+            continue
+        manifest = source / config.PACKS_RELATIVE / pack_name / config.PACK_FILE
+        if not manifest.is_file():
+            continue
+        try:
+            loaded = config.load_pack(source, pack_name)
+        except ConfigError as exc:
+            raise CatalogError(str(exc)) from exc
+        if loaded.recommended_mcps:
+            pack_mcps[pack_name] = loaded.recommended_mcps
+    return pack_mcps
+
+
 def inspect_target(source: Path, target: Path) -> CatalogRecommendation:
     """Inspect `target` in read-only mode and return deterministic recommendations."""
     cat = _load_catalog(source)
@@ -584,12 +618,28 @@ def inspect_target(source: Path, target: Path) -> CatalogRecommendation:
         cmd_parts.extend(["--skills", ",".join(skills)])
     suggested_command = " ".join(cmd_parts)
 
+    recommended_mcps: tuple[dict[str, object], ...] = ()
+    trifecta_audit = _default_trifecta_audit()
+    source_layout = config.detect_layout(source)
+    if (source / source_layout.mcp_catalog_rel).is_file():
+        try:
+            mcp_cat = mcp_catalog.load_mcp_catalog(source, layout=source_layout)
+            pack_mcps = _pack_recommended_mcps(source, packs)
+            recommended_mcps, trifecta = mcp_catalog.recommend_mcps(
+                mcp_cat, pack_mcps, include_core=True
+            )
+            trifecta_audit = trifecta.to_dict()
+        except mcp_catalog.McpCatalogError as exc:
+            raise CatalogError(str(exc)) from exc
+
     return CatalogRecommendation(
         profile=profile,
         packs=packs,
         skills=skills,
         reasons=reasons,
         suggested_command=suggested_command,
+        recommended_mcps=recommended_mcps,
+        trifecta_audit=trifecta_audit,
     )
 
 
@@ -656,6 +706,8 @@ def render_recommendation(rec: CatalogRecommendation, *, as_json: bool = False) 
             "skills": list(rec.skills),
             "reasons": rec.reasons,
             "suggested_command": rec.suggested_command,
+            "recommended_mcps": list(rec.recommended_mcps),
+            "trifecta_audit": rec.trifecta_audit,
         }
         return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
 
@@ -674,6 +726,28 @@ def render_recommendation(rec: CatalogRecommendation, *, as_json: bool = False) 
         lines.append("  - none")
     lines.append("Suggested command:")
     lines.append(f"  {rec.suggested_command}")
+    lines.append("Recommended MCPs:")
+    if rec.recommended_mcps:
+        for item in rec.recommended_mcps:
+            mcp_id = item.get("id", "")
+            src = item.get("source", "")
+            transport = item.get("transport", "")
+            scope = item.get("recommended_scope", "")
+            ro = item.get("read_only_enforced", False)
+            lines.append(f"  - {mcp_id} ({src}, {transport}, scope={scope}, ro={ro})")
+    else:
+        lines.append("  - none")
+    audit = rec.trifecta_audit
+    lines.append(
+        "Trifecta: "
+        f"lethal={audit.get('lethal_trifecta', False)}, "
+        f"private={audit.get('reads_private_data', False)}, "
+        f"untrusted={audit.get('ingests_untrusted_content', False)}, "
+        f"egress={audit.get('external_egress_or_write', False)}"
+    )
+    lines.append(
+        "Note: MCP recommendations are opt-in only; no MCP config files are created or edited."
+    )
     return "\n".join(lines) + "\n"
 
 

@@ -1,6 +1,6 @@
 # ai-harness
 
-Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.18.0** (licença [MIT](LICENSE)).
+Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.19.0** (licença [MIT](LICENSE)).
 
 O `ai-harness` transforma qualquer repositório em um ambiente seguro e verificável para agentes: regras universais em PT-BR, skills de workflow, subagentes nativos, hooks de ciclo de vida, guardas de segurança em tempo real e gates determinísticos. A partir da v0.4.0, tudo isso é projetado **dentro do próprio repositório** por um único comando (`cli.py init`), sem depender de instalação global ([ADR-0038](docs/adr/0038-standalone-kit-and-opensource-packaging.md)).
 
@@ -8,6 +8,11 @@ O `ai-harness` transforma qualquer repositório em um ambiente seguro e verific�
 > Em runtime, todos os scripts do harness (`scripts/harness/`, `plugin/scripts/` e `harness/packs/`) dependem apenas da biblioteca padrão do Python (`>= 3.11`, `[project] dependencies = []`). Ferramentas como `pytest`, `ruff` e `pyright` são usadas apenas no desenvolvimento do próprio `ai-harness` via `uv`.
 
 ---
+
+## O que mudou na v0.19.0
+
+- **Catálogo MCP declarativo, recomendação opt-in e auditoria passiva ([ADR-0062](docs/adr/0062-mcp-catalog-and-spec-board.md)):** adiciona `harness/mcp-catalog.toml` (11 servidores curados *First-Party First*), `scripts/harness/mcp_catalog.py` (`stdlib-only`, compatível com `<alvo>/.harness/` e `harness/`), recomendações `recommended_mcps` + `trifecta_audit` em `cli.py init --recommend --json` sem escrita de configurações MCP (`MCP09`), projeção de `<alvo>/.harness/mcp-catalog.toml` em `init.py`, gate estático `check_mcp_catalog` em `check_structure.py` e auditoria passiva offline (`--include-user-mcp`) em `doctor.py`.
+- **Núcleo `spec-state.v1` cross-repo e pacote companheiro `spec-board-mcp` (`v0.4.0`):** `validate_spec.py --json` emite estado estruturado das specs (fases, dupla trava `sensor`/`human`, tarefas `[-]`/`[x]`/`[ ]`, `executor`/`waitingHuman`, `riskTier` *fail-closed* `P1..P5`, `crossRepo`, `handoffOrigin`/`peerSpec` e `sync` offline), alimentando o servidor MCP `stdio` isolado `packages/spec-board-mcp/` (UI `v0.4.0` single-file `ui://spec-board/app.html` Carbon Neutro Dark/Light + Okabe-Ito WCAG 2.2 AA, 22 ícones Duotone SVG, DAG interativo `swimlanes`/`compact`, 4 abas + atalhos `1`–`4`, auto-poll `2000ms` por `snapshotSignature` sob CSP *default-deny*, excluído das exportações e validado pelo gate `spec-board-mcp`).
 
 ## O que mudou na v0.18.0
 

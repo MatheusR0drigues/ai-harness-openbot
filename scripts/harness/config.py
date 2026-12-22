@@ -95,7 +95,7 @@ GATE_REQUIRED = ("name", "command", "hint", "group")
 PACKS_RELATIVE = Path("harness") / "packs"
 PACK_FILE = "pack.toml"
 PACK_TOP_KEYS = frozenset({"pack", "gates", "hooks"})
-PACK_META_KEYS = frozenset({"name", "description", "rules", "skills", "agents"})
+PACK_META_KEYS = frozenset({"name", "description", "rules", "skills", "agents", "recommended_mcps"})
 PACK_ITEM_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 PACK_HOOK_KEYS = frozenset({"event", "command", "timeout", "matcher"})
 PACK_HOOK_EVENTS = (
@@ -142,6 +142,7 @@ class Layout:
     baseline_rel: Path
     catalog_rel: Path
     packs_rel: Path
+    mcp_catalog_rel: Path = Path("harness") / "mcp-catalog.toml"
 
 
 SOURCE_LAYOUT = Layout(
@@ -152,6 +153,7 @@ SOURCE_LAYOUT = Layout(
     baseline_rel=Path("harness") / "baseline.json",
     catalog_rel=Path("harness") / "catalog.toml",
     packs_rel=Path("harness") / "packs",
+    mcp_catalog_rel=Path("harness") / "mcp-catalog.toml",
 )
 
 DOTDIR_LAYOUT = Layout(
@@ -162,6 +164,7 @@ DOTDIR_LAYOUT = Layout(
     baseline_rel=Path(".harness") / "baseline.json",
     catalog_rel=Path(".harness") / "catalog.toml",
     packs_rel=Path(".harness") / "packs",
+    mcp_catalog_rel=Path(".harness") / "mcp-catalog.toml",
 )
 
 
@@ -350,6 +353,7 @@ class Pack:
     agents: tuple[str, ...] = ()
     gates: tuple[Gate, ...] = ()
     hooks: tuple[PackHook, ...] = ()
+    recommended_mcps: tuple[str, ...] = ()
 
 
 def _table(value: object, where: str) -> dict[str, object]:
@@ -855,6 +859,45 @@ def _parse_pack_items(
     return items
 
 
+def _parse_pack_recommended_mcps(
+    meta: dict[str, object],
+    where: str,
+    root: Path,
+    *,
+    layout: Layout | None = None,
+) -> tuple[str, ...]:
+    if "recommended_mcps" not in meta:
+        return ()
+    raw_items = _str_list(
+        meta["recommended_mcps"], f"{where} [pack].recommended_mcps", allow_empty=True
+    )
+    items = tuple(dict.fromkeys(raw_items))
+    for item in items:
+        if PACK_ITEM_RE.fullmatch(item) is None:
+            raise ConfigError(
+                f"{where}: invalid recommended_mcps identifier `{item}` "
+                "(expected lowercase kebab-case)"
+            )
+    active_layout = detect_layout(root) if layout is None else layout
+    if (root / active_layout.mcp_catalog_rel).is_file():
+        import mcp_catalog
+
+        try:
+            known_ids = frozenset(
+                entry.id
+                for entry in mcp_catalog.load_mcp_catalog(root, layout=active_layout).servers
+            )
+        except mcp_catalog.McpCatalogError as exc:
+            raise ConfigError(f"{where}: cannot validate recommended_mcps ({exc})") from exc
+        for item in items:
+            if item not in known_ids:
+                raise ConfigError(
+                    f"{where}: unknown MCP `{item}` in `recommended_mcps` "
+                    f"(not declared in {active_layout.mcp_catalog_rel.as_posix()})"
+                )
+    return items
+
+
 def load_pack(root: Path, name: str, *, layout: Layout | None = None) -> Pack:
     """Read `<packs_rel>/<name>/pack.toml` under `root`; every pack gate must be `stack`."""
     if name not in SUPPORTED_PACKS:
@@ -892,6 +935,7 @@ def load_pack(root: Path, name: str, *, layout: Layout | None = None) -> Pack:
             raise ConfigError(f"{where}: rule `{rule}` does not exist")
     skills = _parse_pack_items(meta, "skills", where, root, has_plugin=has_plugin)
     agents = _parse_pack_items(meta, "agents", where, root, has_plugin=has_plugin)
+    recommended_mcps = _parse_pack_recommended_mcps(meta, where, root, layout=active_layout)
     gates_cfg = parse({"gates": data.get("gates", [])})
     for gate in gates_cfg.gates:
         if gate.group != "stack":
@@ -912,6 +956,7 @@ def load_pack(root: Path, name: str, *, layout: Layout | None = None) -> Pack:
         agents=agents,
         gates=gates_cfg.gates,
         hooks=hooks,
+        recommended_mcps=recommended_mcps,
     )
 
 

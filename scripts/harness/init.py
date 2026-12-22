@@ -63,6 +63,7 @@ TARGET_CORE = TARGET_LAYOUT.core_rel.as_posix()
 TARGET_CONFIG = TARGET_LAYOUT.config_rel.as_posix()
 TARGET_BASELINE = TARGET_LAYOUT.baseline_rel.as_posix()
 TARGET_CATALOG = TARGET_LAYOUT.catalog_rel.as_posix()
+TARGET_MCP_CATALOG = TARGET_LAYOUT.mcp_catalog_rel.as_posix()
 TARGET_PACKS = TARGET_LAYOUT.packs_rel.as_posix()
 TEMPLATES = Path("harness") / "templates"
 KIT_SCRIPTS = config.SOURCE_LAYOUT.runtime_rel
@@ -394,6 +395,9 @@ def kit_files(source: Path) -> Iterator[tuple[str, bytes]]:
     catalog_path = source / config.CATALOG_RELATIVE
     if catalog_path.is_file() or catalog_path.is_symlink():
         yield TARGET_CATALOG, _read_bytes(catalog_path, source)
+    mcp_catalog_path = source / config.SOURCE_LAYOUT.mcp_catalog_rel
+    if mcp_catalog_path.is_file() or mcp_catalog_path.is_symlink():
+        yield TARGET_MCP_CATALOG, _read_bytes(mcp_catalog_path, source)
 
     plugin_root = source / "plugin"
     _ensure_safe_source(plugin_root, source, allow_dir=True)
@@ -936,6 +940,7 @@ def _legacy_kit_allowlist(source: Path) -> set[str]:
         config.SOURCE_LAYOUT.core_rel.as_posix(),
         config.SOURCE_LAYOUT.baseline_rel.as_posix(),
         config.SOURCE_LAYOUT.catalog_rel.as_posix(),
+        config.SOURCE_LAYOUT.mcp_catalog_rel.as_posix(),
     }
     for path in (source / KIT_SCRIPTS).glob("*.py"):
         allowed.add((KIT_SCRIPTS / path.name).as_posix())
@@ -1112,6 +1117,7 @@ def _is_allowed_legacy_remove(relative: str) -> bool:
         config.SOURCE_LAYOUT.core_rel.as_posix(),
         config.SOURCE_LAYOUT.baseline_rel.as_posix(),
         config.SOURCE_LAYOUT.catalog_rel.as_posix(),
+        config.SOURCE_LAYOUT.mcp_catalog_rel.as_posix(),
     }:
         return True
     parts = relative.split("/")

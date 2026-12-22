@@ -8,6 +8,7 @@ name = "terraform"
 description = "Guardrails Terraform/OpenTofu: state remoto, zero segredos no tfstate, gate estatico terraform-sanity e hook PreToolUse terraform_guard."
 rules = ["rules/terraform.md"]
 skills = ["terraform-iac"]
+recommended_mcps = ["microsoft-learn", "terraform-registry-ro"]
 
 [[gates]]
 name = "terraform-sanity"

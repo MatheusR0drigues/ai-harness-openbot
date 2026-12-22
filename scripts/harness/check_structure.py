@@ -33,6 +33,7 @@ from typing import cast
 
 import config
 import dialect
+import mcp_catalog
 
 REPO_ROOT = config.REPO_ROOT
 AGENTS_MAX_LINES = 200
@@ -67,6 +68,7 @@ STANDALONE_OPTIONAL_PREFIXES = (
     "docs/links.txt",
     "plugin/",
     "workflows/",
+    ".agents/mcp_config.json",
 )
 PROJECT_RULE_FILES = frozenset(f"{name}.md" for name in config.INIT_TEMPLATE_NAMES)
 
@@ -757,6 +759,16 @@ def check_catalog(root: Path) -> list[str]:
     return errors
 
 
+def check_mcp_catalog(root: Path) -> list[str]:
+    """Validate `<mcp_catalog_rel>` and pack recommended_mcps when either is present."""
+    layout = config.detect_layout(root)
+    if not (root / layout.mcp_catalog_rel).is_file() and (
+        not mcp_catalog.pack_declares_recommended_mcps(root, layout=layout)
+    ):
+        return []
+    return mcp_catalog.validate_mcp_catalog(root, layout=layout)
+
+
 def _check_plugin_manifest(plugin: Path, root: Path) -> list[str]:
     manifest = plugin / "plugin.json"
     where = rel(manifest, root)
@@ -1141,6 +1153,7 @@ CHECKS: tuple[Callable[[Path], list[str]], ...] = (
     check_hooks,
     check_packs,
     check_catalog,
+    check_mcp_catalog,
     check_plugin,
     check_leaks,
     check_local_agents,

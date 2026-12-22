@@ -20,10 +20,10 @@ Memória paginada entre sessões: mantenha o **Core State** acima de 40 linhas e
 
 ## Gates
 
-- [ ] Gate 1 (Specify): validador imprime `SPEC VALID` + aprovação explícita do usuário
-- [ ] Gate 2 (Design): validador imprime `SPEC VALID` com `## Segurança` presente + aprovação explícita do usuário
-- [ ] Gate 3 (Tasks): validador imprime `SPEC VALID` (dependências só para trás, sem ciclos) + aprovação explícita do usuário
-- [ ] Gate 4 (Implement): `verify` completo verde + `git diff --stat` relido + `VEREDITO: PASS` do revisor independente
+- [ ] Gate 1 (Specify): sensor=`pending` | human=`pending` — validador imprime `SPEC VALID` + aprovação explícita do usuário
+- [ ] Gate 2 (Design): sensor=`pending` | human=`pending` — validador imprime `SPEC VALID` com `## Segurança` presente + aprovação explícita do usuário
+- [ ] Gate 3 (Tasks): sensor=`pending` | human=`pending` — validador imprime `SPEC VALID` (dependências só para trás, sem ciclos) + aprovação explícita do usuário
+- [ ] Gate 4 (Implement): sensor=`pending` | human=`pending` — `verify` completo verde + `git diff --stat` relido + `VEREDITO: PASS` do revisor independente
 
 ## Recall (Decisões Recentes)
 

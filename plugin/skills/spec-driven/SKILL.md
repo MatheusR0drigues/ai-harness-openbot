@@ -41,6 +41,11 @@ Você atua como coordenador: delega aos subagentes passando sempre o **caminho a
 - Sem o kit local: utilitário do plugin `../../scripts/validate_spec.py` (caminho relativo a este `SKILL.md`; resolva para caminho absoluto antes de executar), por exemplo `python <pasta-desta-skill>/../../scripts/validate_spec.py specs/<feature>`.
 - Resultado esperado: `SPEC VALID`. Qualquer outra saída reprova o gate.
 
+## Painel Opcional de Specs (`spec-board-mcp`)
+
+- Uso **estritamente opcional**: apenas quando o servidor `spec-board-mcp` estiver instalado e habilitado pelo humano no ambiente, o coordenador aciona `open_spec_board` na transição de cada Gate (`1` a `4`) para exibir o estado estruturado da spec.
+- Se o servidor não estiver instalado ou disponível, o fluxo `spec-driven` executa integralmente pelos documentos e sensores CLI sem erro nem degradação funcional, sem jamais criar ou editar arquivos de configuração MCP (`MCP09`).
+
 ## 0. Preparação
 
 1. Se o `Plan Mode` nativo estiver ativo, feche o plano via `exit_plan_mode` antes de gravar `specs/<feature>/`.

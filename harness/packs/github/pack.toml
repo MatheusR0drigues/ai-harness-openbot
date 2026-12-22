@@ -3,6 +3,7 @@ name = "github"
 description = "Automacao de repositorios GitHub, workflows CI/CD seguros com OIDC e governanca de pipelines."
 rules = ["rules/github.md"]
 skills = ["pipeline-ci-cd"]
+recommended_mcps = ["github-readonly"]
 
 [[gates]]
 name = "github-workflows-lint"

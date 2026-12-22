@@ -12,3 +12,4 @@ skills = [
   "dataviz-accessibility-darkmode",
   "frontend-visual-craft",
 ]
+recommended_mcps = ["google-developer-knowledge", "playwright-qa-isolated"]

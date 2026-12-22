@@ -3,3 +3,4 @@ name = "ai-engineering"
 description = "Engenharia de IA com API da Anthropic (Messages API, Prompt Caching, Thinking), governanca de servidores MCP e arquitetura RAG segura."
 rules = ["rules/ai-engineering.md"]
 skills = ["anthropic-claude-api", "mcp-governance", "secure-rag-design"]
+recommended_mcps = ["google-developer-knowledge"]

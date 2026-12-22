@@ -31,12 +31,12 @@ Você resolve exatamente uma tarefa delimitada por vez (Tier 1 via `spec-fast-tr
 
 O par TDD **Red -> Green** da tarefa ocorre inteiro dentro do mesmo turno do `implementer` (escreve o teste -> vê falhar -> implementa -> roda `verify --fast` verde antes de encerrar):
 
-1. Escreva os testes da tarefa e veja-os falhar pelo motivo previsto (Red).
+1. Ao iniciar a execução da tarefa, marque-a como `[-]` em `tasks.md` (e atualize `Em andamento` em `progress.md`, quando houver). Escreva os testes da tarefa e veja-os falhar pelo motivo previsto (Red).
 2. Implemente o mínimo que os faz passar, com mudança cirúrgica e no estilo existente (Green).
 3. Rode `python scripts/harness/verify.py --fast` (sem kit local, os testes e lint rápidos do projeto) até passar verde. Leia a dica de cada falha e corrija a causa.
 4. Anti-loop: se a mesma falha ocorrer 2 vezes com a mesma abordagem, pare e reporte com `VEREDITO: FAIL`, a hipótese descartada e a evidência.
 5. Rode a demo da tarefa e capture a saída real.
-6. Marque a tarefa como `[x]` em `tasks.md` e atualize `progress.md` (concluído, próximo passo, decisões).
+6. Somente após os testes da tarefa e `python scripts/harness/verify.py --fast` retornarem código `0`, altere a marcação em `tasks.md` para `[x]` e atualize `progress.md` (concluído, próximo passo, decisões).
 7. Pare e reporte. Só siga para a próxima tarefa se o coordenador pedir.
 
 ## Nunca

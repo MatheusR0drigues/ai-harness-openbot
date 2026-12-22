@@ -10,6 +10,7 @@
 name = "python"
 description = "Gates e regras Python: ruff, pyright strict, pytest, pip-audit e analisadores AST de determinismo e comentarios."
 rules = ["rules/python.md"]
+recommended_mcps = ["google-developer-knowledge"]
 
 [[gates]]
 name = "py-format"

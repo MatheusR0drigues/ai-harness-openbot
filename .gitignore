@@ -9,6 +9,10 @@ venv/
 .mypy_cache/
 .pyright/
 
+# Node.js build & dependencies (isolated companion packages)
+node_modules/
+dist/
+
 # Credentials, secrets & local overrides (never commit; document in .env.example)
 .env
 .env.*

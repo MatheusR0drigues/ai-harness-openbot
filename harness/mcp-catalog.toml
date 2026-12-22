@@ -1,0 +1,487 @@
+# Catalogo declarativo de servidores MCP curados para o ai-harness (SSOT, opt-in).
+# Este arquivo e somente leitura e nunca cria nem altera configuracoes MCP do usuario.
+
+schema_version = 1
+
+[[servers]]
+id = "spec-board-mcp"
+display_name = "Spec Board MCP (Local RO)"
+maintainer = "ai-harness"
+provenance = "first-party"
+maturity = "Pre-1.0"
+verified_at = "2026-12-21"
+official_docs_url = "https://github.com/devinato/ai-harness"
+protocol_revision = "2025-03-26"
+transport = "stdio"
+pinned_artifact = "packages/spec-board-mcp@0.1.0"
+version_pinning_mode = "exact-version"
+read_only_enforced = true
+read_only_mechanism = "Read-only validate_spec.py --json subprocess confined to workspace specs/"
+required_ro_markers = []
+auth_model = "none"
+required_scopes = []
+required_env_vars = []
+recommended_scope = "project"
+context_loading_policy = "eager-subset"
+eager_tools = ["open_spec_board"]
+domains = ["spec-driven", "core"]
+privacy_notice = ""
+
+[servers.trifecta]
+reads_private_data = true
+ingests_untrusted_content = false
+external_egress_or_write = false
+
+[servers.snippets.antigravity]
+config_path = ".agents/mcp_config.json"
+server_key = "spec-board-mcp"
+config = { command = "node", args = ["packages/spec-board-mcp/dist/server.mjs", "--workspace", "."] }
+
+[servers.snippets.claude_code]
+config_path = ".mcp.json"
+server_key = "spec-board-mcp"
+config = { type = "stdio", command = "node", args = ["packages/spec-board-mcp/dist/server.mjs", "--workspace", "."] }
+
+[servers.snippets.claude_desktop]
+mode = "stdio-json"
+config_path = "claude_desktop_config.json"
+server_key = "spec-board-mcp"
+config = { command = "node", args = ["/path/to/repo/packages/spec-board-mcp/dist/server.mjs", "--workspace", "/path/to/repo"] }
+
+[[servers]]
+id = "microsoft-learn"
+display_name = "Microsoft Learn Docs MCP"
+maintainer = "Microsoft"
+provenance = "first-party"
+maturity = "GA"
+verified_at = "2026-12-21"
+official_docs_url = "https://learn.microsoft.com/en-us/training/support/mcp"
+protocol_revision = "2025-03-26"
+transport = "streamable-http"
+endpoint = "https://learn.microsoft.com/api/mcp"
+version_pinning_mode = "remote-tofu-sha256"
+read_only_enforced = true
+read_only_mechanism = "Read-only public Microsoft Learn documentation endpoint"
+required_ro_markers = []
+auth_model = "none"
+required_scopes = []
+required_env_vars = []
+recommended_scope = "user"
+context_loading_policy = "deferred"
+eager_tools = []
+domains = ["azure-cloud", "bi-pbip", "terraform", "microsoft"]
+privacy_notice = ""
+
+[servers.trifecta]
+reads_private_data = false
+ingests_untrusted_content = false
+external_egress_or_write = false
+
+[servers.snippets.antigravity]
+config_path = "~/.gemini/config/mcp_config.json"
+server_key = "microsoft-learn"
+config = { serverUrl = "https://learn.microsoft.com/api/mcp" }
+
+[servers.snippets.claude_code]
+config_path = "~/.claude.json"
+server_key = "microsoft-learn"
+config = { type = "http", url = "https://learn.microsoft.com/api/mcp" }
+
+[servers.snippets.claude_desktop]
+mode = "custom-connector-ui"
+instruction = "Settings > Connectors > Add custom connector: https://learn.microsoft.com/api/mcp"
+
+[[servers]]
+id = "google-developer-knowledge"
+display_name = "Google Developer Knowledge MCP"
+maintainer = "Google"
+provenance = "first-party"
+maturity = "GA"
+verified_at = "2026-12-21"
+official_docs_url = "https://developers.google.com/knowledge"
+protocol_revision = "2025-03-26"
+transport = "streamable-http"
+endpoint = "https://developerknowledge.googleapis.com/mcp"
+version_pinning_mode = "remote-tofu-sha256"
+read_only_enforced = true
+read_only_mechanism = "Read-only Google official developer documentation search endpoint"
+required_ro_markers = []
+auth_model = "adc-or-api-key-header"
+required_scopes = []
+required_env_vars = ["GOOGLE_DEVELOPER_KNOWLEDGE_API_KEY"]
+recommended_scope = "user"
+context_loading_policy = "deferred"
+eager_tools = []
+domains = ["ai-engineering", "python", "web-ui", "google"]
+privacy_notice = ""
+
+[servers.trifecta]
+reads_private_data = false
+ingests_untrusted_content = false
+external_egress_or_write = false
+
+[servers.snippets.antigravity]
+config_path = "~/.gemini/config/mcp_config.json"
+server_key = "google-developer-knowledge"
+config = { serverUrl = "https://developerknowledge.googleapis.com/mcp", headers = { "X-Goog-Api-Key" = "${GOOGLE_DEVELOPER_KNOWLEDGE_API_KEY}" } }
+
+[servers.snippets.claude_code]
+config_path = "~/.claude.json"
+server_key = "google-developer-knowledge"
+config = { type = "http", url = "https://developerknowledge.googleapis.com/mcp", headers = { "X-Goog-Api-Key" = "${GOOGLE_DEVELOPER_KNOWLEDGE_API_KEY}" } }
+
+[servers.snippets.claude_desktop]
+mode = "custom-connector-ui"
+instruction = "Settings > Connectors > Add custom connector: https://developerknowledge.googleapis.com/mcp (configure ADC or X-Goog-Api-Key)"
+
+[[servers]]
+id = "terraform-registry-ro"
+display_name = "Terraform Registry MCP (Read-Only)"
+maintainer = "HashiCorp"
+provenance = "first-party"
+maturity = "GA"
+verified_at = "2026-12-21"
+official_docs_url = "https://github.com/hashicorp/terraform-mcp-server"
+protocol_revision = "2025-03-26"
+transport = "stdio"
+pinned_artifact = "hashicorp/terraform-mcp-server:v1.5.0"
+version_pinning_mode = "exact-version"
+read_only_enforced = true
+read_only_mechanism = "Pinned Docker image with --toolsets=default (public registry only) and no TFE_TOKEN"
+required_ro_markers = ["--toolsets=default"]
+auth_model = "none"
+required_scopes = []
+required_env_vars = []
+recommended_scope = "project"
+context_loading_policy = "deferred"
+eager_tools = []
+domains = ["terraform"]
+privacy_notice = ""
+
+[servers.trifecta]
+reads_private_data = false
+ingests_untrusted_content = false
+external_egress_or_write = false
+
+[servers.snippets.antigravity]
+config_path = ".agents/mcp_config.json"
+server_key = "terraform-registry-ro"
+config = { command = "docker", args = ["run", "-i", "--rm", "hashicorp/terraform-mcp-server:v1.5.0", "--toolsets=default"] }
+
+[servers.snippets.claude_code]
+config_path = ".mcp.json"
+server_key = "terraform-registry-ro"
+config = { type = "stdio", command = "docker", args = ["run", "-i", "--rm", "hashicorp/terraform-mcp-server:v1.5.0", "--toolsets=default"] }
+
+[servers.snippets.claude_desktop]
+mode = "stdio-json"
+config_path = "claude_desktop_config.json"
+server_key = "terraform-registry-ro"
+config = { command = "docker", args = ["run", "-i", "--rm", "hashicorp/terraform-mcp-server:v1.5.0", "--toolsets=default"] }
+
+[[servers]]
+id = "github-readonly"
+display_name = "GitHub MCP (Read-Only)"
+maintainer = "GitHub"
+provenance = "first-party"
+maturity = "GA"
+verified_at = "2026-12-21"
+official_docs_url = "https://github.com/github/github-mcp-server"
+protocol_revision = "2025-03-26"
+transport = "streamable-http"
+endpoint = "https://api.githubcopilot.com/mcp/readonly"
+version_pinning_mode = "remote-tofu-sha256"
+read_only_enforced = true
+read_only_mechanism = "endpoint /readonly + headers X-MCP-Readonly=true, X-MCP-Lockdown=true, X-MCP-Toolsets"
+required_ro_markers = ["X-MCP-Readonly", "X-MCP-Lockdown", "X-MCP-Toolsets"]
+auth_model = "oauth-or-pat-env"
+required_scopes = ["repo:read", "pull_requests:read", "issues:read"]
+required_env_vars = ["GITHUB_PERSONAL_ACCESS_TOKEN"]
+recommended_scope = "project"
+context_loading_policy = "deferred"
+eager_tools = []
+domains = ["github"]
+privacy_notice = ""
+
+[servers.trifecta]
+reads_private_data = true
+ingests_untrusted_content = true
+external_egress_or_write = false
+
+[servers.snippets.antigravity]
+config_path = ".agents/mcp_config.json"
+server_key = "github-readonly"
+config = { serverUrl = "https://api.githubcopilot.com/mcp/readonly", headers = { "X-MCP-Readonly" = "true", "X-MCP-Lockdown" = "true", "X-MCP-Toolsets" = "repos,pull_requests,issues" } }
+
+[servers.snippets.claude_code]
+config_path = ".mcp.json"
+server_key = "github-readonly"
+config = { type = "http", url = "https://api.githubcopilot.com/mcp/readonly", headers = { "X-MCP-Readonly" = "true", "X-MCP-Lockdown" = "true", "X-MCP-Toolsets" = "repos,pull_requests,issues" } }
+
+[servers.snippets.claude_desktop]
+mode = "custom-connector-ui"
+instruction = "Settings > Connectors > Add custom connector: https://api.githubcopilot.com/mcp/readonly (with X-MCP-Readonly=true, X-MCP-Lockdown=true, X-MCP-Toolsets=repos,pull_requests,issues)"
+
+[[servers]]
+id = "azure-mcp-ro"
+display_name = "Azure MCP Server (Read-Only)"
+maintainer = "Microsoft"
+provenance = "first-party"
+maturity = "GA"
+verified_at = "2026-12-21"
+official_docs_url = "https://github.com/Azure/azure-mcp"
+protocol_revision = "2025-03-26"
+transport = "stdio"
+pinned_artifact = "@azure/mcp@3.0.1"
+version_pinning_mode = "exact-version"
+read_only_enforced = true
+read_only_mechanism = "Pinned @azure/mcp@3.0.1 with --read-only --mode consolidated and Azure RBAC Reader"
+required_ro_markers = ["--read-only", "--mode", "consolidated"]
+auth_model = "azure-cli-or-managed-identity"
+required_scopes = ["Reader"]
+required_env_vars = []
+recommended_scope = "project"
+context_loading_policy = "deferred"
+eager_tools = []
+domains = ["azure-cloud"]
+privacy_notice = ""
+
+[servers.trifecta]
+reads_private_data = true
+ingests_untrusted_content = false
+external_egress_or_write = false
+
+[servers.snippets.antigravity]
+config_path = ".agents/mcp_config.json"
+server_key = "azure-mcp-ro"
+config = { command = "npx", args = ["--no-install", "@azure/mcp@3.0.1", "server", "start", "--read-only", "--mode", "consolidated"] }
+
+[servers.snippets.claude_code]
+config_path = ".mcp.json"
+server_key = "azure-mcp-ro"
+config = { type = "stdio", command = "npx", args = ["--no-install", "@azure/mcp@3.0.1", "server", "start", "--read-only", "--mode", "consolidated"] }
+
+[servers.snippets.claude_desktop]
+mode = "stdio-json"
+config_path = "claude_desktop_config.json"
+server_key = "azure-mcp-ro"
+config = { command = "npx", args = ["--no-install", "@azure/mcp@3.0.1", "server", "start", "--read-only", "--mode", "consolidated"] }
+
+[[servers]]
+id = "powerbi-authoring-ro"
+display_name = "Power BI Modeling MCP (Read-Only)"
+maintainer = "Microsoft"
+provenance = "first-party"
+maturity = "GA"
+verified_at = "2026-12-21"
+official_docs_url = "https://learn.microsoft.com/en-us/power-bi/developer/mcp/mcp-servers-overview"
+protocol_revision = "2025-03-26"
+transport = "stdio"
+pinned_artifact = "@microsoft/powerbi-modeling-mcp@1.0.0"
+version_pinning_mode = "exact-version"
+read_only_enforced = true
+read_only_mechanism = "Pinned @microsoft/powerbi-modeling-mcp@1.0.0 started with --readonly flag"
+required_ro_markers = ["--readonly"]
+auth_model = "local-stdio"
+required_scopes = []
+required_env_vars = []
+recommended_scope = "project"
+context_loading_policy = "deferred"
+eager_tools = []
+domains = ["bi-pbip"]
+privacy_notice = ""
+
+[servers.trifecta]
+reads_private_data = true
+ingests_untrusted_content = false
+external_egress_or_write = false
+
+[servers.snippets.antigravity]
+config_path = ".agents/mcp_config.json"
+server_key = "powerbi-authoring-ro"
+config = { command = "npx", args = ["--no-install", "@microsoft/powerbi-modeling-mcp@1.0.0", "--readonly"] }
+
+[servers.snippets.claude_code]
+config_path = ".mcp.json"
+server_key = "powerbi-authoring-ro"
+config = { type = "stdio", command = "npx", args = ["--no-install", "@microsoft/powerbi-modeling-mcp@1.0.0", "--readonly"] }
+
+[servers.snippets.claude_desktop]
+mode = "stdio-json"
+config_path = "claude_desktop_config.json"
+server_key = "powerbi-authoring-ro"
+config = { command = "npx", args = ["--no-install", "@microsoft/powerbi-modeling-mcp@1.0.0", "--readonly"] }
+
+[[servers]]
+id = "databricks-devhub-docs"
+display_name = "Databricks Developer Hub Docs MCP"
+maintainer = "Databricks"
+provenance = "first-party"
+maturity = "GA"
+verified_at = "2026-12-21"
+official_docs_url = "https://developers.databricks.com/"
+protocol_revision = "2025-03-26"
+transport = "streamable-http"
+endpoint = "https://developers.databricks.com/api/mcp"
+version_pinning_mode = "remote-tofu-sha256"
+read_only_enforced = true
+read_only_mechanism = "Read-only public Databricks Developer Hub documentation endpoint"
+required_ro_markers = []
+auth_model = "none"
+required_scopes = []
+required_env_vars = []
+recommended_scope = "user"
+context_loading_policy = "deferred"
+eager_tools = []
+domains = ["data-engineering", "data-contracts", "databricks"]
+privacy_notice = ""
+
+[servers.trifecta]
+reads_private_data = false
+ingests_untrusted_content = false
+external_egress_or_write = false
+
+[servers.snippets.antigravity]
+config_path = "~/.gemini/config/mcp_config.json"
+server_key = "databricks-devhub-docs"
+config = { serverUrl = "https://developers.databricks.com/api/mcp" }
+
+[servers.snippets.claude_code]
+config_path = "~/.claude.json"
+server_key = "databricks-devhub-docs"
+config = { type = "http", url = "https://developers.databricks.com/api/mcp" }
+
+[servers.snippets.claude_desktop]
+mode = "custom-connector-ui"
+instruction = "Settings > Connectors > Add custom connector: https://developers.databricks.com/api/mcp"
+
+[[servers]]
+id = "databricks-unity-gateway"
+display_name = "Databricks Unity Catalog MCP Gateway (Genie One)"
+maintainer = "Databricks"
+provenance = "first-party"
+maturity = "GA"
+verified_at = "2026-12-21"
+official_docs_url = "https://docs.databricks.com/aws/en/generative-ai/mcp/"
+protocol_revision = "2025-03-26"
+transport = "streamable-http"
+endpoint = "https://workspace.cloud.databricks.com/mcp/system.ai.genie_one_mcp"
+version_pinning_mode = "remote-tofu-sha256"
+read_only_enforced = true
+read_only_mechanism = "GA Unity Catalog gateway system.ai.genie_one_mcp under read-only Unity Catalog grants"
+required_ro_markers = ["system.ai.genie_one_mcp"]
+auth_model = "oauth-u2m-or-m2m"
+required_scopes = ["sql:read", "catalog:read"]
+required_env_vars = ["DATABRICKS_HOST"]
+recommended_scope = "project"
+context_loading_policy = "deferred"
+eager_tools = []
+domains = ["data-engineering", "data-contracts", "databricks"]
+privacy_notice = ""
+
+[servers.trifecta]
+reads_private_data = true
+ingests_untrusted_content = false
+external_egress_or_write = false
+
+[servers.snippets.antigravity]
+config_path = ".agents/mcp_config.json"
+server_key = "databricks-unity-gateway"
+config = { serverUrl = "https://workspace.cloud.databricks.com/mcp/system.ai.genie_one_mcp" }
+
+[servers.snippets.claude_code]
+config_path = ".mcp.json"
+server_key = "databricks-unity-gateway"
+config = { type = "http", url = "https://workspace.cloud.databricks.com/mcp/system.ai.genie_one_mcp" }
+
+[servers.snippets.claude_desktop]
+mode = "custom-connector-ui"
+instruction = "Settings > Connectors > Add custom connector: replace workspace.cloud.databricks.com with your Databricks workspace host for system.ai.genie_one_mcp"
+
+[[servers]]
+id = "playwright-qa-isolated"
+display_name = "Playwright MCP (Isolated QA)"
+maintainer = "Microsoft"
+provenance = "first-party"
+maturity = "Pre-1.0"
+verified_at = "2026-12-21"
+official_docs_url = "https://github.com/microsoft/playwright-mcp"
+protocol_revision = "2025-03-26"
+transport = "stdio"
+pinned_artifact = "@playwright/mcp@0.0.88"
+version_pinning_mode = "exact-version"
+read_only_enforced = true
+read_only_mechanism = "Isolated headless Docker container with --headless --isolated --caps=testing and arbitrary script execution disabled"
+required_ro_markers = ["--headless", "--isolated", "--caps=testing"]
+auth_model = "none"
+required_scopes = []
+required_env_vars = []
+recommended_scope = "project"
+context_loading_policy = "deferred"
+eager_tools = []
+domains = ["web-ui", "web-bff", "qa"]
+privacy_notice = ""
+
+[servers.trifecta]
+reads_private_data = false
+ingests_untrusted_content = true
+external_egress_or_write = false
+
+[servers.snippets.antigravity]
+config_path = ".agents/mcp_config.json"
+server_key = "playwright-qa-isolated"
+config = { command = "docker", args = ["run", "-i", "--rm", "--init", "mcr.microsoft.com/playwright/mcp:v0.0.88", "--headless", "--isolated", "--caps=testing"] }
+
+[servers.snippets.claude_code]
+config_path = ".mcp.json"
+server_key = "playwright-qa-isolated"
+config = { type = "stdio", command = "docker", args = ["run", "-i", "--rm", "--init", "mcr.microsoft.com/playwright/mcp:v0.0.88", "--headless", "--isolated", "--caps=testing"] }
+
+[servers.snippets.claude_desktop]
+mode = "stdio-json"
+config_path = "claude_desktop_config.json"
+server_key = "playwright-qa-isolated"
+config = { command = "docker", args = ["run", "-i", "--rm", "--init", "mcr.microsoft.com/playwright/mcp:v0.0.88", "--headless", "--isolated", "--caps=testing"] }
+
+[[servers]]
+id = "context7"
+display_name = "Context7 Library Docs MCP (3P Fallback)"
+maintainer = "Upstash"
+provenance = "third-party"
+maturity = "GA"
+verified_at = "2026-12-21"
+official_docs_url = "https://github.com/upstash/context7"
+protocol_revision = "2025-03-26"
+transport = "streamable-http"
+endpoint = "https://mcp.context7.com/mcp"
+version_pinning_mode = "remote-tofu-sha256"
+read_only_enforced = true
+read_only_mechanism = "Read-only third-party indexed library documentation endpoint (fallback only)"
+required_ro_markers = []
+auth_model = "none-or-api-key-env"
+required_scopes = []
+required_env_vars = []
+recommended_scope = "project"
+context_loading_policy = "deferred"
+eager_tools = []
+domains = ["fallback-docs"]
+privacy_notice = "Third-party hosted MCP (Upstash): use only as fallback when no first-party MCP server exists; apply pre-call DLP and never transmit private source code, credentials or PII."
+
+[servers.trifecta]
+reads_private_data = false
+ingests_untrusted_content = true
+external_egress_or_write = true
+
+[servers.snippets.antigravity]
+config_path = ".agents/mcp_config.json"
+server_key = "context7"
+config = { serverUrl = "https://mcp.context7.com/mcp" }
+
+[servers.snippets.claude_code]
+config_path = ".mcp.json"
+server_key = "context7"
+config = { type = "http", url = "https://mcp.context7.com/mcp" }
+
+[servers.snippets.claude_desktop]
+mode = "custom-connector-ui"
+instruction = "Settings > Connectors > Add custom connector: https://mcp.context7.com/mcp (3P fallback only; apply DLP)"

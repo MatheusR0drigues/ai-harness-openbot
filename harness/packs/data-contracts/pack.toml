@@ -3,3 +3,4 @@ name = "data-contracts"
 description = "Contratos de dados declarativos no padrao Open Data Contract Standard (ODCS) e prevencao proativa de schema drift."
 rules = ["rules/data-contracts.md"]
 skills = ["data-contracts-odcs", "schema-drift-gatekeeper"]
+recommended_mcps = ["databricks-devhub-docs", "databricks-unity-gateway"]

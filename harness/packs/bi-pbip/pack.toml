@@ -3,6 +3,7 @@ name = "bi-pbip"
 description = "Validacao estatica para projetos Power BI PBIP/PBIR/TMDL: estrutura/$schema PBIR, lint DAX/BPA, indentacao TMDL e protecao contra PII em filtros."
 rules = ["rules/bi-pbip.md"]
 skills = ["powerbi-pbip-tmdl", "dataviz-accessibility-darkmode"]
+recommended_mcps = ["microsoft-learn", "powerbi-authoring-ro"]
 
 [[gates]]
 name = "pbip-sanity"
