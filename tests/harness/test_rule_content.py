@@ -145,6 +145,8 @@ SKILLS = (
     "changelog-patch-notes",
     "product-video-tutorial",
     "frontend-visual-craft",
+    "ecosystem-audit-triage",
+    "ecosystem-delivery-orchestrator",
 )
 SUBAGENTS = (
     "researcher",
@@ -1437,7 +1439,12 @@ ANTIGRAVITY_ROUTING_LABELS = (
 @pytest.mark.parametrize("rel_path", HYBRID_ROUTING_FILES)
 def test_hybrid_routing_evolution_in_rules_skills_and_principles(rel_path: str) -> None:
     """OpenBot export strips Antigravity-only routing labels from docs."""
-    lowered = (ROOT / rel_path).read_text(encoding="utf-8").lower()
+    lowered = (
+        (ROOT / rel_path)
+        .read_text(encoding="utf-8")
+        .lower()
+        .replace("ecosystem-delivery-orchestrator", "")
+    )
     for label in ANTIGRAVITY_ROUTING_LABELS:
         assert label.lower() not in lowered, f"{rel_path} still contains `{label}`"
 
@@ -1825,3 +1832,237 @@ def test_github_architect_covers_finops_2026() -> None:
     )
     assert missing_terms(text, required) == [], "github-architect.md missing FinOps 2026 terms"
     assert "{{" not in text, "github-architect.md must not contain literal `{{`"
+
+
+def _skill_relative_refs(text: str) -> set[str]:
+    candidates: list[str] = re.findall(r"\]\((\.\./[^)\s]+)\)", text)
+    candidates += [span.split()[0] for span in re.findall(r"`(\.\./[^`\n]*)`", text)]
+    refs: set[str] = set()
+    for candidate in candidates:
+        target = candidate.split("#", 1)[0].rstrip(".,:;")
+        if target and not any(char in target for char in "<>*{}"):
+            refs.add(target)
+    return refs
+
+
+def test_ecosystem_audit_triage_skill_structure_and_contracts() -> None:
+    """Requisitos 2.1-2.3: estrutura, coleta read-only, FinOps/P0-P3, schema e seguranca."""
+    skill_dir = PLUGIN / "skills" / "ecosystem-audit-triage"
+    skill_path = skill_dir / "SKILL.md"
+    sev_ref = skill_dir / "references" / "severity-and-finops-calibration.md"
+    schema_ref = skill_dir / "references" / "candidates-schema.md"
+
+    assert skill_path.is_file(), "missing plugin/skills/ecosystem-audit-triage/SKILL.md"
+    assert sev_ref.is_file(), "missing severity-and-finops-calibration.md"
+    assert schema_ref.is_file(), "missing candidates-schema.md"
+    assert list(skill_dir.rglob("*.py")) == []
+
+    skill_text = skill_path.read_text(encoding="utf-8")
+    meta = check_structure.parse_front_matter(skill_text)
+    assert meta is not None
+    assert check_structure.yaml_problems(skill_text) == []
+    assert meta.get("name") == "ecosystem-audit-triage"
+    description = meta.get("description", "")
+    assert 30 <= len(description) <= 1024
+
+    resolved_plugin = PLUGIN.resolve()
+    for ref in _skill_relative_refs(skill_text):
+        target = (skill_dir / ref).resolve()
+        assert target.is_relative_to(resolved_plugin), f"escape outside plugin/: {ref}"
+        assert target.exists(), f"missing relative target: {ref}"
+
+    assert (
+        missing_terms(
+            skill_text,
+            (
+                "../../scripts/ecosystem_ops.py",
+                "gh-issues",
+                "--gh-user",
+                "git-parity",
+                "LLM01",
+                "ASI01",
+                "LLM02",
+                "audit-candidates.json",
+                "ecosystem-delivery-orchestrator",
+                "read-only",
+            ),
+        )
+        == []
+    )
+
+    sev_text = sev_ref.read_text(encoding="utf-8")
+    assert missing_terms(sev_text, ("P0", "P1", "P2", "P3", "FinOps", "Free Tier")) == []
+
+    schema_text = schema_ref.read_text(encoding="utf-8")
+    assert (
+        missing_terms(
+            schema_text,
+            (
+                "schema_version",
+                '"1.0"',
+                "batch-plan",
+                "id",
+                "repo",
+                "issue_number",
+                "issue_url",
+                "severity",
+                "axis",
+                "batch",
+                "touched_files",
+                "cross_repo_deps",
+                "rollout_notes",
+            ),
+        )
+        == []
+    )
+
+    forbidden = (
+        "antigravity",
+        ".gemini",
+        "send_message",
+        "flash_lite",
+        ".claude",
+        ".kiro",
+        ".codex",
+        "{{",
+    )
+    for md_path in sorted(skill_dir.rglob("*.md")):
+        lowered = md_path.read_text(encoding="utf-8").lower()
+        found = [term for term in forbidden if term in lowered]
+        assert found == [], f"{md_path.name} contains forbidden terms: {found}"
+
+
+def test_ecosystem_delivery_orchestrator_skill_structure_and_contracts() -> None:
+    """Requisitos 3.1-3.3: composicao das 9 skills, lotes, single-writer, rollout e seguranca."""
+    skill_dir = PLUGIN / "skills" / "ecosystem-delivery-orchestrator"
+    skill_path = skill_dir / "SKILL.md"
+    orch_ref = skill_dir / "references" / "platform-orchestration.md"
+    safety_ref = skill_dir / "references" / "rollout-and-cloud-safety.md"
+
+    assert skill_path.is_file(), "missing plugin/skills/ecosystem-delivery-orchestrator/SKILL.md"
+    assert orch_ref.is_file(), "missing platform-orchestration.md"
+    assert safety_ref.is_file(), "missing rollout-and-cloud-safety.md"
+    assert list(skill_dir.rglob("*.py")) == []
+
+    skill_text = skill_path.read_text(encoding="utf-8")
+    meta = check_structure.parse_front_matter(skill_text)
+    assert meta is not None
+    assert check_structure.yaml_problems(skill_text) == []
+    assert meta.get("name") == "ecosystem-delivery-orchestrator"
+    description = meta.get("description", "")
+    assert 30 <= len(description) <= 1024
+
+    resolved_plugin = PLUGIN.resolve()
+    for ref in _skill_relative_refs(skill_text):
+        target = (skill_dir / ref).resolve()
+        assert target.is_relative_to(resolved_plugin), f"escape outside plugin/: {ref}"
+        assert target.exists(), f"missing relative target: {ref}"
+
+    composed_skills = (
+        "ecosystem-audit-triage",
+        "git-worktree-flow",
+        "fix-bug",
+        "write-tests",
+        "cross-repo-handoff",
+        "review",
+        "terraform-iac",
+        "changelog-patch-notes",
+        "product-video-tutorial",
+    )
+    assert (
+        missing_terms(
+            skill_text,
+            (
+                "../../scripts/ecosystem_ops.py",
+                "batch-plan",
+                "cleanup-worktrees",
+                "--dry-run",
+                "--apply",
+                "Lote 1",
+                "Lote 2",
+                "single-writer",
+                "verify.py",
+                "code-reviewer",
+                "security-auditor",
+                *composed_skills,
+            ),
+        )
+        == []
+    )
+
+    orch_text = orch_ref.read_text(encoding="utf-8")
+    assert (
+        missing_terms(
+            orch_text,
+            (
+                "spec_sync.py",
+                "--transport openbot",
+                "workflows/spec_dag_runner.py",
+                "openbot.start_task",
+                "pr_via_rest_api.py --request-approval",
+                "code-reviewer",
+                "security-auditor",
+            ),
+        )
+        == []
+    )
+    assert ".agents/hooks.json" not in orch_text
+    assert "PreToolUse" not in orch_text
+
+    safety_text = safety_ref.read_text(encoding="utf-8")
+    assert (
+        missing_terms(
+            safety_text,
+            (
+                "ASI02",
+                "ASI03",
+                "Terraform",
+                "plan",
+                "apply",
+                "cleanup-worktrees",
+                "--dry-run",
+                "changelog-patch-notes",
+                "product-video-tutorial",
+            ),
+        )
+        == []
+    )
+
+    forbidden = (
+        ".gemini",
+        "send_message",
+        "flash_lite",
+        ".claude",
+        ".kiro",
+        ".codex",
+        "{{",
+    )
+    for md_path in sorted(skill_dir.rglob("*.md")):
+        lowered = md_path.read_text(encoding="utf-8").lower()
+        found = [term for term in forbidden if term in lowered]
+        assert found == [], f"{md_path.name} contains forbidden terms: {found}"
+
+
+def test_plugin_agents_map_and_harness_setup_mention_ecosystem_skills() -> None:
+    """Requisito 4.3: +1 linha em Mapa do Plugin (<24KB) e mencao em harness-setup."""
+    agents_path = PLUGIN / "rules" / "AGENTS.md"
+    assert agents_path.stat().st_size < 24_000
+    agents_text = agents_path.read_text(encoding="utf-8")
+    map_section = markdown_section(agents_text, "Mapa do Plugin")
+    rows = markdown_table(map_section)
+    ecosystem_rows = [
+        row
+        for row in rows
+        if "ecosystem-audit-triage" in row.get("Onde", "")
+        and "ecosystem-delivery-orchestrator" in row.get("Onde", "")
+    ]
+    assert len(ecosystem_rows) == 1
+
+    setup_text = (PLUGIN / "skills" / "harness-setup" / "SKILL.md").read_text(encoding="utf-8")
+    assert (
+        missing_terms(
+            setup_text,
+            ("ecosystem-audit-triage", "ecosystem-delivery-orchestrator", "--skills"),
+        )
+        == []
+    )

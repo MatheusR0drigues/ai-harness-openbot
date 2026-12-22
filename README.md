@@ -1,6 +1,6 @@
 # ai-harness
 
-Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.15.1** (licença [MIT](LICENSE)).
+Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.16.0** (licença [MIT](LICENSE)).
 
 O `ai-harness` transforma qualquer repositório em um ambiente seguro e verificável para agentes: regras universais em PT-BR, skills de workflow, subagentes nativos, hooks de ciclo de vida, guardas de segurança em tempo real e gates determinísticos. A partir da v0.4.0, tudo isso é projetado **dentro do próprio repositório** por um único comando (`cli.py init`), sem depender de instalação global ([ADR-0038](docs/adr/0038-standalone-kit-and-opensource-packaging.md)).
 
@@ -8,6 +8,11 @@ O `ai-harness` transforma qualquer repositório em um ambiente seguro e verific�
 > Em runtime, todos os scripts do harness (`scripts/harness/`, `plugin/scripts/` e `harness/packs/`) dependem apenas da biblioteca padrão do Python (`>= 3.11`, `[project] dependencies = []`). Ferramentas como `pytest`, `ruff` e `pyright` são usadas apenas no desenvolvimento do próprio `ai-harness` via `uv`.
 
 ---
+
+## O que mudou na v0.16.0
+
+- **Fluxo multi-repositório de auditoria e entrega ([ADR-0059](docs/adr/0059-ecosystem-audit-and-delivery-workflow.md)):** adiciona [plugin/scripts/ecosystem_ops.py](plugin/scripts/ecosystem_ops.py) (`stdlib-only`: `gh-issues` com `--gh-user` em memória e sanitização `[UNTRUSTED-GITHUB-DATA]`/anti-EchoLeak/`[REDACTED]`, `git-parity` somente leitura, `batch-plan` com detecção de *hotspots* *single-writer* e ordem topológica, e `cleanup-worktrees` com `--dry-run` padrão) e as 2 skills `standalone` `ecosystem-audit-triage` e `ecosystem-delivery-orchestrator`.
+- **Catálogo (`47` skills / `15` `standalone`) e paridade nos exportadores:** registra ambas em `harness/catalog.toml` com detecção exclusiva por `<alvo>/docs/context/ecosystem-contracts.md` (`CORE_SKILL_NAMES` intacto em `6`), sincroniza `plugin/rules/AGENTS.md`, `harness-setup`, `plugin/plugin.json`, `docs/CATALOG.md` e `README.md`, e atualiza os exportadores Claude Code e OpenBot para a versão `0.16.0` sem vazamentos.
 
 ## O que mudou na v0.15.1
 
@@ -67,7 +72,7 @@ O `ai-harness` transforma qualquer repositório em um ambiente seguro e verific�
 | Superfície | Origem no repo | Onde atua | O que entrega |
 | :--- | :--- | :--- | :--- |
 | **Kit Local (standalone)** | `scripts/harness/` + `harness/` + `plugin/` | Cada repositório alvo, via `cli.py init` | Core Bundle e packs em `<alvo>/.agents/`, gate de CI em `.github/workflows/harness-verify.yml`, motor DAG (`dag_runner.py`), baseline `harness/core.toml`, `check_tamper.py` + `harness/baseline.json` e runner `verify.py`. É o modo principal. |
-| **Plugin Global (opcional)** | `plugin/` | `/data/OpenBot/Shared/ai-harness-openbot/` | Catálogo completo: regras universais, 45 skills, 10 subagentes e scripts auxiliares (`check_secrets.py`, `validate_spec.py`, `pr_via_rest_api.py`). **Não** injeta CI gate nem altera `mcp_config.json`. |
+| **Plugin Global (opcional)** | `plugin/` | `/data/OpenBot/Shared/ai-harness-openbot/` | Catálogo completo: regras universais, 47 skills, 10 subagentes e scripts auxiliares (`check_secrets.py`, `validate_spec.py`, `pr_via_rest_api.py`). **Não** injeta CI gate nem altera `mcp_config.json`. |
 
 O `plugin/` é a fonte única do conteúdo: `init` copia dele apenas o Core Bundle e o que os packs escolhidos declaram, mantendo cada projeto enxuto. Não há sincronização automática entre repositórios por CI ou GitHub App; atualizar o kit é sempre uma reexecução explícita de `cli.py init --force`.
 
@@ -87,7 +92,7 @@ As camadas de contexto da [ADR-0016](docs/adr/0016-repository-context-profiles.m
 
 | Caminho | Finalidade |
 | :--- | :--- |
-| `plugin/` | Catálogo distribuível: `plugin/plugin.json`, `plugin/rules/`, `plugin/skills/` (45), `plugin/agents/` (10) e `plugin/scripts/`. |
+| `plugin/` | Catálogo distribuível: `plugin/plugin.json`, `plugin/rules/`, `plugin/skills/` (47), `plugin/agents/` (10) e `plugin/scripts/`. |
 | `scripts/harness/` | Runtime `stdlib-only`: CLI, dispatcher de hooks (`hook.py`), guardas (`guards.py`), scanners, `catalog.py`, `verify.py`, `doctor.py`, `check_tamper.py` e `init.py`. |
 | `harness/core.toml` | Baseline obrigatório com `required_gates` e `required_guards`, mesclado antes do `harness.toml` de cada projeto ([ADR-0011](docs/adr/0011-split-core-and-project-config.md)). |
 | `harness/catalog.toml` | Manifesto declarativo de perfis (`1..3`), packs e skills (`core`, `profile`, `constellation`, `standalone`, `meta`), validado por `check_structure.py`. |
@@ -137,7 +142,7 @@ Depois do `init`, rode no repositório alvo `python scripts/harness/doctor.py` p
 
 ### 2. Sincronizar o Repositório Compartilhado (`/data/OpenBot/Shared/ai-harness-openbot`)
 
-No ambiente **OpenBot**, sincronize esta árvore exportada em `/data/OpenBot/Shared/ai-harness-openbot` como referência compartilhada única de regras, 45 skills (incluindo `verify-app`), 10 subagentes (`.agents/agents/`, `plugin/agents/` e `claude/agents/` para runtime Claude Code), kit local (`scripts/harness/`) e orquestrador DAG (`workflows/spec_dag_runner.py`).
+No ambiente **OpenBot**, sincronize esta árvore exportada em `/data/OpenBot/Shared/ai-harness-openbot` como referência compartilhada única de regras, 47 skills (incluindo `verify-app`), 10 subagentes (`.agents/agents/`, `plugin/agents/` e `claude/agents/` para runtime Claude Code), kit local (`scripts/harness/`) e orquestrador DAG (`workflows/spec_dag_runner.py`).
 
 ### 3. Desenvolver e verificar dentro deste repositório
 

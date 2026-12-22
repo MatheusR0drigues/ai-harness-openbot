@@ -64,6 +64,7 @@ Nem todo repositório precisa da mesma burocracia. Avalie **4 sinais objetivos**
 ## Passos
 
 1. **Diagnosticar o repositório e classificar o Perfil (1, 2 ou 3).** Execute `python /data/OpenBot/Shared/ai-harness-openbot/scripts/harness/cli.py init --recommend --target <repo> --json` (somente leitura) para inspecionar sinais objetivos de stack/arquitetura e revise com o humano o **Perfil** (`1`, `2` ou `3`), os packs recomendados entre os `15` disponíveis e eventuais skills `standalone` (`--skills`), confirmando gerenciador de pacotes, comandos de teste e restrições de segurança.
+   - Em projetos multi-repositório (com `docs/context/ecosystem-contracts.md`) ou ciclos de auditoria e hardening do ecossistema, avalie incluir opcionalmente via `--skills` as skills `standalone` `ecosystem-audit-triage` e `ecosystem-delivery-orchestrator`.
 2. **Simular a instalação (`cli.py init --dry-run`).** Confirme com o humano o caminho do clone do `ai-harness` e do repositório alvo e rode:
 
    ```bash

@@ -840,17 +840,50 @@ def test_load_catalog_validates_canonical_manifest() -> None:
     assert set(catalog.packs) == config.SUPPORTED_PACKS
 
     skill_dirs = {p.name for p in (config.REPO_ROOT / "plugin" / "skills").iterdir() if p.is_dir()}
-    assert len(skill_dirs) == 45
+    assert len(skill_dirs) == 47
     assert set(catalog.skills) == skill_dirs
 
     core_skills = {k for k, v in catalog.skills.items() if v.regime == "core"}
     assert core_skills == check_structure.CORE_SKILL_NAMES
     assert len(core_skills) == 6
+    standalone_skills = {k for k, v in catalog.skills.items() if v.regime == "standalone"}
+    assert len(standalone_skills) == 15
     assert catalog.skills["harness-setup"].regime == "meta"
     assert catalog.skills["dataops-ci-cd"].regime == "standalone"
     assert catalog.skills["pr-via-rest-api"].regime == "standalone"
     assert catalog.skills["responsible-scraping"].regime == "standalone"
     assert "mcp-governance" in catalog.skills["chatbot-protocols-hitl"].requires_skills
+
+    triage = catalog.skills["ecosystem-audit-triage"]
+    assert triage.regime == "standalone"
+    assert triage.min_profile == 2
+    assert set(triage.composes_with) >= {
+        "ecosystem-delivery-orchestrator",
+        "cross-repo-handoff",
+        "pr-impact-analysis",
+        "repo-map",
+    }
+    assert triage.detect_hints == ("docs/context/ecosystem-contracts.md",)
+    assert triage.external_requirements == ("gh (opcional)", "terraform (opcional)")
+
+    delivery = catalog.skills["ecosystem-delivery-orchestrator"]
+    assert delivery.regime == "standalone"
+    assert delivery.min_profile == 2
+    assert set(delivery.composes_with) >= {
+        "ecosystem-audit-triage",
+        "git-worktree-flow",
+        "fix-bug",
+        "write-tests",
+        "cross-repo-handoff",
+        "review",
+        "terraform-iac",
+        "changelog-patch-notes",
+        "product-video-tutorial",
+    }
+    assert delivery.detect_hints == ("docs/context/ecosystem-contracts.md",)
+    assert delivery.external_requirements == ("gh (opcional)", "terraform (opcional)")
+    assert "ecosystem-audit-triage" in catalog.skills["cross-repo-handoff"].composes_with
+    assert "ecosystem-delivery-orchestrator" in catalog.skills["cross-repo-handoff"].composes_with
 
     fvc = catalog.skills["frontend-visual-craft"]
     assert fvc.regime == "constellation"

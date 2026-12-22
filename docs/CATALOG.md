@@ -56,7 +56,7 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 
 ---
 
-## Skills do Catálogo (`45` em `plugin/skills/`)
+## Skills do Catálogo (`47` em `plugin/skills/`)
 
 ### Regime `core` (`6` universais)
 
@@ -100,11 +100,11 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 | `pipeline-ci-cd` | `constellation` | `2` | `github` | — | `entra-fabric-oidc`, `spark-delta-optimization`, `data-contracts-odcs`, `dataops-ci-cd` | CI/CD universal no GitHub Actions com OIDC, SHA-40, concurrency, GitHub App cross-repo e canários. |
 | `json-schema-cross-repo` | `constellation` | `2` | `api-contracts` | — | `openapi-contract-first`, `cross-repo-handoff`, `write-tests` | Produtor estrito Draft 2020-12 (`FormatChecker` RFC 3339), consumidor tolerante sem Ajv no bundle CSP e `.sha256`. |
 | `openapi-contract-first` | `constellation` | `2` | `api-contracts` | — | `json-schema-cross-repo`, `modular-monolith-bff`, `cross-repo-handoff` | Exportação determinística offline OpenAPI 3.1, `openapi-typescript`, zero drift, `openapi-fetch` e `openapi-msw`. |
-| `cross-repo-handoff` | `constellation` | `2` | `api-contracts` | — | `spec-driven`, `pr-impact-analysis`, `git-worktree-flow`, `json-schema-cross-repo` | Mapa frio (<= 1024 tokens), Handoff Brief extrativo (<= 1500 tokens), ordem Producer-First e isolamento por repositório. |
+| `cross-repo-handoff` | `constellation` | `2` | `api-contracts` | — | `spec-driven`, `pr-impact-analysis`, `git-worktree-flow`, `json-schema-cross-repo`, `ecosystem-audit-triage`, `ecosystem-delivery-orchestrator` | Mapa frio (<= 1024 tokens), Handoff Brief extrativo (<= 1500 tokens), ordem Producer-First e isolamento por repositório. |
 | `conventional-commits-pr` | `constellation` | `1` | `release-craft` | — | `git-worktree-flow`, `pr-impact-analysis`, `changelog-patch-notes` | Commits atômicos Conventional Commits 1.0.0 e PRs com impacto, evidência e rollback. |
 | `changelog-patch-notes` | `constellation` | `1` | `release-craft` | — | `conventional-commits-pr`, `pr-impact-analysis`, `product-video-tutorial` | `CHANGELOG.md` Keep a Changelog + SemVer e Patch Notes factuais (`<= 3` entregas + `held_back`). |
 
-### Regime `standalone` (`13`, avulsas via `--skills`)
+### Regime `standalone` (`15`, avulsas via `--skills`)
 
 | Skill | Regime | `min_profile` | Compõe com | Propósito |
 | :--- | :--- | :--- | :--- | :--- |
@@ -121,6 +121,8 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 | `postgres-ci-integration` | `standalone` | `2` | `write-tests`, `pipeline-ci-cd`, `secure-rag-design`, `resilience-patterns` | PostgreSQL/pgvector em `tmpfs` (`fsync=off`), Alembic completo (`VARCHAR(32)`), Outbox lease fencing e Neon condicional. |
 | `playwright-edge-synthetic` | `standalone` | `2` | `verify-app`, `auth-bff-oauth`, `pipeline-ci-cd` | `bypassCSP: false`, `page.clock` para `AbortController`, `tsconfig.e2e.json`, `APIRequestContext` e `@smoke` sintético. |
 | `product-video-tutorial` | `standalone` | `2` | `changelog-patch-notes`, `dtcg-design-tokens`, `verify-app`, `playwright-edge-synthetic`, `streamlit-production`, `powerbi-pbip-tmdl` | Vídeos tutoriais e patch notes determinísticos em 2 camadas (`--mode draft` US$ 0,00 -> gate -> `--mode studio` Vertex AI ADC). |
+| `ecosystem-audit-triage` | `standalone` | `2` | `ecosystem-delivery-orchestrator`, `cross-repo-handoff`, `pr-impact-analysis`, `repo-map` | Auditoria e triagem read-only multi-repositório (`gh-issues`, `git-parity`, `P0`–`P3`/FinOps e `audit-candidates.json` v1.0). |
+| `ecosystem-delivery-orchestrator` | `standalone` | `2` | `ecosystem-audit-triage`, `git-worktree-flow`, `fix-bug`, `write-tests`, `cross-repo-handoff`, `review`, `terraform-iac`, `changelog-patch-notes`, `product-video-tutorial` | Orquestração de entrega multi-repositório (`batch-plan`, Lote 1 `code` / Lote 2 `iac`, `1` executor/repo e `cleanup-worktrees`). |
 
 ### Pré-requisitos Externos Declarados (`external_requirements`)
 
@@ -129,6 +131,8 @@ Skills com dependências fora do runtime `stdlib-only` declaram `external_requir
 | Skill | Pré-requisitos declarados | Observação de custo / escopo |
 | :--- | :--- | :--- |
 | `product-video-tutorial` | `ffmpeg`, `playwright>=1.66`, `edge-tts>=7.4`, `gcp-vertex-ai-adc (--mode studio)` | Estágio 1 (`--mode draft`) roda localmente a US\$ 0,00; Vertex AI ADC (`GCP_PROJECT_ID`) só é acionado no `--mode studio` após aprovação humana. |
+| `ecosystem-audit-triage` | `gh (opcional)`, `terraform (opcional)` | `gh` para coleta read-only de issues e token em memória (`--gh-user`) via `ecosystem_ops.py`; `terraform` apenas na triagem de alvos IaC. |
+| `ecosystem-delivery-orchestrator` | `gh (opcional)`, `terraform (opcional)` | `gh` para checagens/PRs pós-Gate Humano 2; `terraform` apenas no Lote 2 (`iac`, com segregação `plan` vs. `apply`). |
 
 ### Regime `meta` (`1`, usada no onboarding e não projetada em repositórios consumidores)
 

@@ -278,10 +278,17 @@ tags = ["openapi", "contract-first", "typescript", "bff"]
 regime = "constellation"
 min_profile = 2
 group = "api-contracts"
-composes_with = ["spec-driven", "pr-impact-analysis", "git-worktree-flow", "json-schema-cross-repo"]
+composes_with = [
+  "spec-driven",
+  "pr-impact-analysis",
+  "git-worktree-flow",
+  "json-schema-cross-repo",
+  "ecosystem-audit-triage",
+  "ecosystem-delivery-orchestrator",
+]
 tags = ["multi-repo", "handoff", "context-budget", "contracts"]
 
-# --- Standalone Skills (12) ---
+# --- Standalone Skills (15) ---
 
 [skills.dataops-ci-cd]
 regime = "standalone"
@@ -386,6 +393,37 @@ external_requirements = [
   "edge-tts>=7.4",
   "gcp-vertex-ai-adc (--mode studio)",
 ]
+
+[skills.ecosystem-audit-triage]
+regime = "standalone"
+min_profile = 2
+composes_with = [
+  "ecosystem-delivery-orchestrator",
+  "cross-repo-handoff",
+  "pr-impact-analysis",
+  "repo-map",
+]
+tags = ["ecosystem", "multi-repo", "audit", "triage", "finops", "github"]
+detect_hints = ["docs/context/ecosystem-contracts.md"]
+external_requirements = ["gh (opcional)", "terraform (opcional)"]
+
+[skills.ecosystem-delivery-orchestrator]
+regime = "standalone"
+min_profile = 2
+composes_with = [
+  "ecosystem-audit-triage",
+  "git-worktree-flow",
+  "fix-bug",
+  "write-tests",
+  "cross-repo-handoff",
+  "review",
+  "terraform-iac",
+  "changelog-patch-notes",
+  "product-video-tutorial",
+]
+tags = ["ecosystem", "multi-repo", "delivery", "worktree", "rollout", "iac"]
+detect_hints = ["docs/context/ecosystem-contracts.md"]
+external_requirements = ["gh (opcional)", "terraform (opcional)"]
 
 # --- Meta Skills (1) ---
 

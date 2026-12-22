@@ -589,3 +589,35 @@ def test_recommend_product_video_tutorial_from_video_harness_dir(tmp_path: Path)
 
     assert "product-video-tutorial" in rec.skills
     assert ".video-harness/" in rec.reasons["product-video-tutorial"]
+
+
+def test_recommend_ecosystem_skills_only_when_ecosystem_contracts_exist(tmp_path: Path) -> None:
+    eco_target = make_target(tmp_path, "ecosystem-repo")
+    write_files(
+        eco_target,
+        {
+            "docs/context/ecosystem-contracts.md": "# Ecosystem Contracts\n",
+            ".github/workflows/ci.yml": "name: CI\non: [push]\n",
+        },
+    )
+
+    eco_rec = catalog.inspect_target(REPO_ROOT, eco_target)
+    assert "ecosystem-audit-triage" in eco_rec.skills
+    assert "ecosystem-delivery-orchestrator" in eco_rec.skills
+    assert "docs/context/ecosystem-contracts.md" in eco_rec.reasons["ecosystem-audit-triage"]
+    assert (
+        "docs/context/ecosystem-contracts.md" in eco_rec.reasons["ecosystem-delivery-orchestrator"]
+    )
+
+    single_target = make_target(tmp_path, "single-github-repo")
+    write_files(
+        single_target,
+        {
+            ".github/workflows/ci.yml": "name: CI\non: [push]\n",
+            "pyproject.toml": '[project]\nname = "single-svc"\nversion = "0.1.0"\n',
+        },
+    )
+
+    single_rec = catalog.inspect_target(REPO_ROOT, single_target)
+    assert "ecosystem-audit-triage" not in single_rec.skills
+    assert "ecosystem-delivery-orchestrator" not in single_rec.skills
