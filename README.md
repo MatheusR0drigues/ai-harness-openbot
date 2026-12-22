@@ -1,6 +1,6 @@
 # ai-harness
 
-Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.14.0** (licença [MIT](LICENSE)).
+Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.15.1** (licença [MIT](LICENSE)).
 
 O `ai-harness` transforma qualquer repositório em um ambiente seguro e verificável para agentes: regras universais em PT-BR, skills de workflow, subagentes nativos, hooks de ciclo de vida, guardas de segurança em tempo real e gates determinísticos. A partir da v0.4.0, tudo isso é projetado **dentro do próprio repositório** por um único comando (`cli.py init`), sem depender de instalação global ([ADR-0038](docs/adr/0038-standalone-kit-and-opensource-packaging.md)).
 
@@ -8,6 +8,11 @@ O `ai-harness` transforma qualquer repositório em um ambiente seguro e verific�
 > Em runtime, todos os scripts do harness (`scripts/harness/`, `plugin/scripts/` e `harness/packs/`) dependem apenas da biblioteca padrão do Python (`>= 3.11`, `[project] dependencies = []`). Ferramentas como `pytest`, `ruff` e `pyright` são usadas apenas no desenvolvimento do próprio `ai-harness` via `uv`.
 
 ---
+
+## O que mudou na v0.15.1
+
+- **Transporte nativo Claude Desktop no `spec_sync.py` (`desktop_session`) com fallback CLI:** `dispatch --transport claude` passa a emitir o bloco sanitizado `desktop_session` (`initiation: "user_asked"`, `title`, `name`, `context: "fresh"`, `target_repo`, `cwd`, `use_worktree: true`, `wake_when_done: true`, `prompt` e `background >= 80` caracteres sem segredos ou código-fonte), preservando `"command": "claude --print ..."` e `resume-hint` (`claude --resume <session_id>` + `SendMessage(to=local_...)` quando aplicável).
+- **Tradução das skills `spec-driven` e `cross-repo-handoff` e promoção *in-place*:** prioriza `ToolSearch` + `mcp__ccd_session__start_session` / `SendMessage` (`local_<uuid>`) com fallback automático para CLI puro, adiciona guardrails `LLM01` (`conferido_por_esta_sessao: false` + `spec_sync.py parity`) e anti-perda de worktree (proibindo `mcp__ccd_session_mgmt__archive_session` antes de confirmação explícita pós-push/PR/merge), além da diretiva de promoção *in-place* de specs em `plugin/skills/spec-driven/SKILL.md` e bump sincronizado para `0.15.1`.
 
 ## O que mudou na v0.14.0
 

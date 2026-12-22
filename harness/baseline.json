@@ -12,7 +12,7 @@
     "scripts/harness/config.py": "f785d01d4b050c3effc3ae81f90dc69c4ea5c91ae3a30ccfc5c5d0b3e6cc76dd",
     "scripts/harness/dag_runner.py": "2a6d6997c7422041c93a19e8de8cd0b9aa4660efdf0060d03734c24efe8cb58c",
     "scripts/harness/dialect.py": "810a026836ee4677eb742e7bf63ac86f2d0abbc3489a88288f8681d73fd067b7",
-    "scripts/harness/doctor.py": "7bd4cabcfe25c782f4ddfa515da0d52874876325fc370db1de07915e0dfc17a1",
+    "scripts/harness/doctor.py": "2ad71689b261409a5327777ab9b5a66bda88e7995c3a013512ec22823246519e",
     "scripts/harness/guards.py": "8f5a79ac542f5593bce94886de539b1c13c3a9eb0eb50fb05ae4f5dea0b39b2a",
     "scripts/harness/hook.py": "b44b6bd5c4b29d594f397f3ccb902a3ceeae521fec318747a62cb518368c4f70",
     "scripts/harness/init.py": "3993a3ccf28894a2194ff00f57b2f2bc7cdf827f55f4b79e800eb4a36ab589de",
