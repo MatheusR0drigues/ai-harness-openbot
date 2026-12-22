@@ -6,7 +6,7 @@ Este guia documenta o contrato **hookless / CI-first** do pacote `ai-harness-ope
 
 - **Origem compartilhada:** `/data/OpenBot/Shared/ai-harness-openbot` (referência única de regras, skills, subagentes e `cli.py init`).
 - **Sem arquivo local de hooks:** o dialeto `scripts/harness/dialect.py` define `HOOKS_REL = ""` e `IS_HOOKLESS = True`.
-- **Trava determinística em CI:** `cli.py init` projeta `.github/workflows/harness-verify.yml` com `permissions: contents: read`, Actions fixadas por SHA-40, sem secrets, executando `scripts/harness/check_tamper.py` e `scripts/harness/verify.py`.
+- **Trava determinística em CI:** `cli.py init` projeta o layout consolidado `<alvo>/.harness/` (`<alvo>/.harness/config.toml`, `<alvo>/.harness/runtime/cli.py`) e `.github/workflows/harness-verify.yml` com `permissions: contents: read`, Actions fixadas por SHA-40, sem secrets, executando `<alvo>/.harness/runtime/check_tamper.py` e `<alvo>/.harness/runtime/verify.py` (na fonte canônica: `scripts/harness/check_tamper.py` e `scripts/harness/verify.py`).
 
 ## Subagentes e Skills no Runtime Claude Code (Container OpenBot)
 

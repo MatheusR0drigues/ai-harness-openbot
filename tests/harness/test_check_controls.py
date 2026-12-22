@@ -230,3 +230,37 @@ def test_count_markers_ignores_claude_worktrees_and_nested_git(tmp_path: Path) -
     (nested / "other.py").write_text(f"x = 1  # {secret}\n", encoding="utf-8")
 
     assert check_controls.count_markers(tmp_path) == {"src.py": 1}
+
+
+def test_main_resolves_dotdir_config_without_explicit_config_path(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dotdir = tmp_path / ".harness"
+    dotdir.mkdir(parents=True)
+    (dotdir / "core.toml").write_text(CORE_GATE + BASELINE, encoding="utf-8")
+    (dotdir / "config.toml").write_text(PROJECT_GATE, encoding="utf-8")
+
+    code = check_controls.main([], root=tmp_path)
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "CONTROLS INTACT (1 gate(s), 1 guard(s))" in out
+
+
+def test_main_dotdir_missing_required_gate_mentions_dotdir_paths(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dotdir = tmp_path / ".harness"
+    dotdir.mkdir(parents=True)
+    (dotdir / "core.toml").write_text(
+        CORE_GATE + '[controls]\nrequired_gates = ["untrusted"]\n',
+        encoding="utf-8",
+    )
+    (dotdir / "config.toml").write_text(PROJECT_GATE, encoding="utf-8")
+
+    code = check_controls.main([], root=tmp_path)
+
+    out = capsys.readouterr().out
+    assert code == 1
+    assert ".harness/core.toml" in out
+    assert ".harness/config.toml" in out

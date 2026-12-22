@@ -14,9 +14,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-HARNESS_DIR = Path(__file__).resolve().parents[4] / "scripts" / "harness"
+
+def _resolve_harness_dir() -> Path:
+    here = Path(__file__).resolve()
+    dotdir_runtime = here.parents[3] / "runtime"
+    if (dotdir_runtime / "check_secrets.py").is_file():
+        return dotdir_runtime
+    return here.parents[4] / "scripts" / "harness"
+
+
+HARNESS_DIR = _resolve_harness_dir()
 if str(HARNESS_DIR) not in sys.path:
     sys.path.insert(0, str(HARNESS_DIR))
+
+ROOT_MARKERS = (".harness/config.toml", "harness.toml", ".git")
 
 RUNTIME_MISSING = "harness runtime not found (scripts/harness/check_secrets.py)"
 ALLOW_MARKER = "pbip-sanity: allow"
@@ -25,6 +36,7 @@ RULE_DAX_DIVIDE = "dax-divide"
 RULE_DAX_IFERROR = "dax-iferror"
 RULE_DAX_VAR_RETURN = "dax-var-return"
 BASELINE_ELIGIBLE_RULES = frozenset({RULE_DAX_DIVIDE, RULE_DAX_IFERROR, RULE_DAX_VAR_RETURN})
+DOTDIR_BASELINE_REL = Path(".harness") / "pbip-sanity-baseline.json"
 BASELINE_REL = Path("harness") / "pbip-sanity-baseline.json"
 BASELINE_VERSION = 1
 IGNORE_DIRS = frozenset(
@@ -93,9 +105,21 @@ def _runtime_found() -> bool:
 def find_root(start: Path | None = None) -> Path:
     current = (start or Path.cwd()).resolve()
     for candidate in (current, *current.parents):
-        if (candidate / "harness.toml").is_file() or (candidate / ".git").exists():
+        if any((candidate / marker).exists() for marker in ROOT_MARKERS):
             return candidate
     return current
+
+
+def _resolve_baseline_rel(root: Path) -> Path:
+    dotdir = root / ".harness"
+    if (
+        (dotdir / "config.toml").is_file()
+        or (dotdir / "core.toml").is_file()
+        or (dotdir / "runtime").is_dir()
+        or (dotdir / "pbip-sanity-baseline.json").is_file()
+    ):
+        return DOTDIR_BASELINE_REL
+    return BASELINE_REL
 
 
 def _is_ignored(path: Path, root: Path) -> bool:
@@ -596,13 +620,15 @@ def _write_target_error(
     if any(":" in part for part in rel_parts):
         return f"Alvo de --write-baseline com ':' no caminho (stream alternativo): {label}"
     lowered = [part.lower() for part in rel_parts]
-    if any(part.startswith(".") for part in lowered[:-1]):
+    lowered_tuple = tuple(lowered)
+    is_dotdir_pbip_baseline = lowered_tuple == (".harness", "pbip-sanity-baseline.json")
+    if not is_dotdir_pbip_baseline and any(part.startswith(".") for part in lowered[:-1]):
         return f"Alvo de --write-baseline em diretorio oculto: {label}"
     if any(lowered[k : k + 2] == ["scripts", "harness"] for k in range(len(lowered) - 1)):
         return f"Alvo de --write-baseline em diretorio protegido: {label}"
     if "mcp" in target.name.lower():
         return f"Alvo de --write-baseline com nome de configuracao MCP: {label}"
-    if tuple(lowered) == ("harness", "baseline.json"):
+    if lowered_tuple in {("harness", "baseline.json"), (".harness", "baseline.json")}:
         return f"Alvo de --write-baseline e configuracao privilegiada: {label}"
     if target.exists():
         try:
@@ -734,6 +760,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             target_paths = filtered
 
+    default_baseline_rel = _resolve_baseline_rel(root_resolved)
     if explicit_baseline is not None:
         raw_baseline = (
             explicit_baseline
@@ -748,10 +775,10 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
     else:
-        baseline_path = (root_resolved / BASELINE_REL).resolve()
+        baseline_path = (root_resolved / default_baseline_rel).resolve()
 
     if write_mode:
-        label = explicit_baseline if explicit_baseline is not None else BASELINE_REL
+        label = explicit_baseline if explicit_baseline is not None else default_baseline_rel
         error = _write_target_error(baseline_path, root_resolved, label, bool(target_paths))
         if error is not None:
             print(f"[pbip-sanity] {error}", file=sys.stderr)

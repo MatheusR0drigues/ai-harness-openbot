@@ -67,7 +67,7 @@ regras; o restante é responsabilidade de quem escreve e de quem revisa.
   `time.sleep` e sem consultar processos reais (`psutil`). Injete relógio, agendador e sondador
   falsos. Exceção comprovada: `# determinism: allow` na própria linha.
 - Testes não acessam a rede; injete o executor (`runner`) ou o cliente HTTP falso.
-- Isole suítes containerizadas e externas em `[tool.pytest.ini_options]` com `addopts = "-q -m 'not integration_db and not live'"`, rodando `uv run pytest -m integration_db` em etapa dedicada de CI; em monorepos, configure `[determinism]` (`include` e `exempt_paths`) em `harness.toml`.
+- Isole suítes containerizadas e externas em `[tool.pytest.ini_options]` com `addopts = "-q -m 'not integration_db and not live'"`, rodando `uv run pytest -m integration_db` em etapa dedicada de CI; em monorepos, configure `[determinism]` (`include` e `exempt_paths`) em `.harness/config.toml`.
 - Em `pytest-asyncio >= 1.0`, declare explicitamente `asyncio_default_fixture_loop_scope = "session"` e `asyncio_default_test_loop_scope = "session"`; sincronize disputas concorrentes de lock em conexões distintas com `asyncio.Event`, proibindo `time.sleep` e `asyncio.sleep` arbitrários.
 - Correção de bug começa por um teste de regressão que falha antes da correção.
 - Nunca marque `skip`, afrouxe asserções ou apague testes para fazer um gate passar.
@@ -88,13 +88,13 @@ regras; o restante é responsabilidade de quem escreve e de quem revisa.
 
 | Gate | Comando | Verifica |
 | :-- | :-- | :-- |
-| `py-format` | `uv run ruff format --check .` | formatação |
-| `py-lint` | `uv run ruff check .` | lint |
+| `py-format` | `uv run ruff format --check --exclude .harness .` | formatação |
+| `py-lint` | `uv run ruff check --exclude .harness .` | lint |
 | `py-types` | `uv run pyright` | tipagem estrita |
 | `py-tests` | `uv run pytest` | testes |
-| `py-audit` | `python harness/packs/python/scripts/audit_deps.py` | vulnerabilidades em `uv.lock` |
-| `py-determinism` | `python harness/packs/python/scripts/check_test_determinism.py` | determinismo dos testes |
-| `py-comments` | `python harness/packs/python/scripts/verificar_comentarios.py` | comentários no presente |
+| `py-audit` | `python .harness/packs/python/scripts/audit_deps.py` | vulnerabilidades em `uv.lock` |
+| `py-determinism` | `python .harness/packs/python/scripts/check_test_determinism.py` | determinismo dos testes |
+| `py-comments` | `python .harness/packs/python/scripts/verificar_comentarios.py` | comentários no presente |
 
-Rode `python scripts/harness/verify.py --fast` entre tarefas e `python scripts/harness/verify.py`
+Rode `python .harness/runtime/verify.py --fast` entre tarefas e `python .harness/runtime/verify.py`
 antes de declarar a entrega concluída.

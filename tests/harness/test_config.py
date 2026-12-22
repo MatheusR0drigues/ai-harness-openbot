@@ -1112,6 +1112,172 @@ def test_config_rejects_invalid_ecosystem_section(tmp_path: Path, body: str, mes
         config.load(write(tmp_path, body))
 
 
+def test_detect_layout_source_and_dotdir_by_script_dir(tmp_path: Path) -> None:
+    assert config.SOURCE_LAYOUT.name == "source"
+    assert config.DOTDIR_LAYOUT.name == "dotdir"
+    assert config.detect_layout(tmp_path) == config.SOURCE_LAYOUT
+    assert config.detect_layout(tmp_path, script_dir=tmp_path / "scripts" / "harness") == (
+        config.SOURCE_LAYOUT
+    )
+    assert config.detect_layout(tmp_path, script_dir=tmp_path / ".harness" / "runtime") == (
+        config.DOTDIR_LAYOUT
+    )
+
+
+@pytest.mark.parametrize(
+    "marker_rel",
+    [".harness/core.toml", ".harness/config.toml", ".harness/runtime"],
+)
+def test_detect_layout_dotdir_markers_on_disk(tmp_path: Path, marker_rel: str) -> None:
+    target = tmp_path / marker_rel
+    if marker_rel.endswith("runtime"):
+        target.mkdir(parents=True)
+    else:
+        target.parent.mkdir(parents=True)
+        target.write_text("", encoding="utf-8")
+
+    assert config.detect_layout(tmp_path) == config.DOTDIR_LAYOUT
+
+
+def test_resolve_config_path_prefers_explicit_then_dotdir_then_legacy(tmp_path: Path) -> None:
+    explicit = tmp_path / "custom.toml"
+    assert config.resolve_config_path(tmp_path, explicit=explicit) == explicit
+    assert config.resolve_config_path(tmp_path) == tmp_path / "harness.toml"
+
+    legacy = tmp_path / "harness.toml"
+    legacy.write_text('[project]\nname = "legacy"\n', encoding="utf-8")
+    assert config.resolve_config_path(tmp_path) == legacy
+
+    dotdir_cfg = tmp_path / ".harness" / "config.toml"
+    dotdir_cfg.parent.mkdir(parents=True)
+    dotdir_cfg.write_text('[project]\nname = "dotdir"\n', encoding="utf-8")
+    assert config.resolve_config_path(tmp_path) == dotdir_cfg
+
+
+def test_resolve_config_path_missing_config_in_dotdir_repo_points_to_dotdir(
+    tmp_path: Path,
+) -> None:
+    core = tmp_path / ".harness" / "core.toml"
+    core.parent.mkdir(parents=True)
+    core.write_text("", encoding="utf-8")
+
+    assert config.resolve_config_path(tmp_path) == tmp_path / ".harness" / "config.toml"
+
+
+def test_config_load_dotdir_resolves_config_root_without_doubling(tmp_path: Path) -> None:
+    dotdir = tmp_path / ".harness"
+    (dotdir / "packs" / "python").mkdir(parents=True)
+    (dotdir / "core.toml").write_text(CORE, encoding="utf-8")
+    (dotdir / "packs" / "python" / "pack.toml").write_text(
+        '[pack]\nname = "python"\ndescription = "Python"\n' + PACK_GATE,
+        encoding="utf-8",
+    )
+    cfg_path = dotdir / "config.toml"
+    cfg_path.write_text(
+        '[project]\nname = "dotdir-app"\n[packs]\nenabled = ["python"]\n'
+        '[[gates]]\nname = "own"\ncommand = ["x"]\nhint = "h"\ngroup = "stack"\n',
+        encoding="utf-8",
+    )
+
+    cfg = config.load(cfg_path)
+
+    assert not (dotdir / ".harness").exists()
+    assert cfg.project_name == "dotdir-app"
+    assert cfg.packs == ("python",)
+    assert [g.name for g in cfg.gates] == ["secrets", "py-lint", "own"]
+
+
+def test_load_pack_dotdir_allows_missing_rules_dir_but_enforces_traversal(tmp_path: Path) -> None:
+    dotdir = tmp_path / ".harness"
+    pack_dir = dotdir / "packs" / "chatbot-agents"
+    pack_dir.mkdir(parents=True)
+    (dotdir / "core.toml").write_text("", encoding="utf-8")
+    (pack_dir / "pack.toml").write_text(
+        '[pack]\nname = "chatbot-agents"\ndescription = "Chatbot"\n'
+        'rules = ["rules/chatbot-agents.md"]\n',
+        encoding="utf-8",
+    )
+
+    pack = config.load_pack(tmp_path, "chatbot-agents")
+    assert pack.rules == ("rules/chatbot-agents.md",)
+
+    pack_explicit = config.load_pack(tmp_path, "chatbot-agents", layout=config.DOTDIR_LAYOUT)
+    assert pack_explicit.rules == ("rules/chatbot-agents.md",)
+
+    (pack_dir / "pack.toml").write_text(
+        '[pack]\nname = "chatbot-agents"\ndescription = "Chatbot"\nrules = ["../escape.md"]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="escapes the pack folder"):
+        config.load_pack(tmp_path, "chatbot-agents")
+
+
+def test_load_pack_requires_rule_file_only_when_plugin_manifest_exists(tmp_path: Path) -> None:
+    plugin_manifest = tmp_path / "plugin" / "plugin.json"
+    plugin_manifest.parent.mkdir(parents=True)
+    plugin_manifest.write_text("{}", encoding="utf-8")
+    write_pack(
+        tmp_path,
+        "chatbot-agents",
+        'rules = ["rules/missing.md"]\n',
+    )
+
+    with pytest.raises(ConfigError, match="does not exist"):
+        config.load_pack(tmp_path, "chatbot-agents")
+
+
+def test_load_catalog_and_agent_overrides_support_dotdir(tmp_path: Path) -> None:
+    dotdir = tmp_path / ".harness"
+    dotdir.mkdir(parents=True)
+    (dotdir / "core.toml").write_text("", encoding="utf-8")
+    (dotdir / "config.toml").write_text(
+        '[agents]\nallow_override = ["researcher"]\n', encoding="utf-8"
+    )
+    (dotdir / "catalog.toml").write_text(
+        '[profiles.1]\nname = "P1"\ndescription = "Enxuto"\nskills = []\n',
+        encoding="utf-8",
+    )
+
+    assert config.agent_overrides(tmp_path) == ("researcher",)
+    catalog = config.load_catalog(tmp_path)
+    assert catalog.profiles[1].name == "P1"
+
+
+@pytest.mark.parametrize("harness_mode", ["source", "dotdir"])
+@pytest.mark.parametrize("target_mode", ["source", "dotdir"])
+def test_config_load_external_harness_root_supports_both_layouts(
+    tmp_path: Path, harness_mode: str, target_mode: str
+) -> None:
+    harness_root = tmp_path / f"harness-{harness_mode}"
+    if harness_mode == "dotdir":
+        (harness_root / ".harness" / "packs" / "python").mkdir(parents=True)
+        (harness_root / ".harness" / "core.toml").write_text(CORE, encoding="utf-8")
+        (harness_root / ".harness" / "packs" / "python" / "pack.toml").write_text(
+            '[pack]\nname = "python"\ndescription = "Py"\n' + PACK_GATE,
+            encoding="utf-8",
+        )
+    else:
+        write_core(harness_root, CORE)
+        write_pack(harness_root, "python", PACK_GATE)
+
+    target = tmp_path / f"target-{target_mode}"
+    if target_mode == "dotdir":
+        cfg_path = target / ".harness" / "config.toml"
+        cfg_path.parent.mkdir(parents=True)
+    else:
+        target.mkdir()
+        cfg_path = target / "harness.toml"
+    cfg_path.write_text(
+        '[project]\nname = "ext"\n[packs]\nenabled = ["python"]\n',
+        encoding="utf-8",
+    )
+
+    cfg = config.load(cfg_path, harness_root=harness_root)
+
+    assert cfg.project_name == "ext"
+    assert [g.name for g in cfg.gates] == ["secrets", "py-lint"]
+
+
 @pytest.mark.parametrize("role", ["producer", "consumer", "peer"])
 def test_ecosystem_legacy_keys_backward_compatible(tmp_path: Path, role: str) -> None:
     text = (

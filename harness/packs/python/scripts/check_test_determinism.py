@@ -32,7 +32,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-ROOT_MARKERS = ("harness.toml", ".git")
+ROOT_MARKERS = (".harness/config.toml", "harness.toml", ".git")
+DOTDIR_CONFIG_FILE = ".harness/config.toml"
 CONFIG_FILE = "harness.toml"
 DETERMINISM_KEYS = frozenset({"include", "exempt_paths"})
 DEFAULT_TARGET = "tests"
@@ -212,15 +213,22 @@ def _string_list(value: object, where: str) -> tuple[str, ...]:
     return tuple(cast(list[str], items))
 
 
+def _resolve_config_path(root: Path) -> tuple[Path, str]:
+    dotdir = root / DOTDIR_CONFIG_FILE
+    if dotdir.is_file():
+        return dotdir, DOTDIR_CONFIG_FILE
+    return root / CONFIG_FILE, CONFIG_FILE
+
+
 def load_scope(root: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Return `(include, exempt_paths)` from `[determinism]` in root/harness.toml."""
-    path = root / CONFIG_FILE
+    """Return `(include, exempt_paths)` from `[determinism]` in harness config."""
+    path, label = _resolve_config_path(root)
     if not path.is_file():
         return (), ()
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise ConfigScopeError(f"{CONFIG_FILE} is not valid TOML: {exc}") from exc
+        raise ConfigScopeError(f"{label} is not valid TOML: {exc}") from exc
     table = data.get("determinism", {})
     if not isinstance(table, dict):
         raise ConfigScopeError("[determinism] must be a table")

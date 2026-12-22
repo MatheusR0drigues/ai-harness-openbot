@@ -11,10 +11,9 @@ import re
 import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-CONFIG_PATH = REPO_ROOT / "harness.toml"
 CORE_RELATIVE = Path("harness") / "core.toml"
 CORE_KEYS = frozenset({"controls", "gates"})
 DEFAULT_TIMEOUT = 600
@@ -129,7 +128,92 @@ CATALOG_SKILL_KEYS = frozenset(
 
 
 class ConfigError(ValueError):
-    """harness.toml or harness/core.toml is missing or does not match the schema."""
+    """harness.toml/.harness/config.toml or core.toml is missing or does not match the schema."""
+
+
+@dataclass(frozen=True, slots=True)
+class Layout:
+    """Physical path layout for a canonical source repository or a `.harness/` consumer."""
+
+    name: Literal["source", "dotdir"]
+    runtime_rel: Path
+    core_rel: Path
+    config_rel: Path
+    baseline_rel: Path
+    catalog_rel: Path
+    packs_rel: Path
+
+
+SOURCE_LAYOUT = Layout(
+    name="source",
+    runtime_rel=Path("scripts") / "harness",
+    core_rel=Path("harness") / "core.toml",
+    config_rel=Path("harness.toml"),
+    baseline_rel=Path("harness") / "baseline.json",
+    catalog_rel=Path("harness") / "catalog.toml",
+    packs_rel=Path("harness") / "packs",
+)
+
+DOTDIR_LAYOUT = Layout(
+    name="dotdir",
+    runtime_rel=Path(".harness") / "runtime",
+    core_rel=Path(".harness") / "core.toml",
+    config_rel=Path(".harness") / "config.toml",
+    baseline_rel=Path(".harness") / "baseline.json",
+    catalog_rel=Path(".harness") / "catalog.toml",
+    packs_rel=Path(".harness") / "packs",
+)
+
+
+def _same_path(first: Path, second: Path) -> bool:
+    try:
+        return first.resolve() == second.resolve()
+    except OSError:
+        return first == second
+
+
+def _is_dotdir_runtime_dir(path: Path) -> bool:
+    if path.parts[-2:] == (".harness", "runtime"):
+        return True
+    try:
+        return path.resolve().parts[-2:] == (".harness", "runtime")
+    except OSError:
+        return False
+
+
+def detect_layout(root: Path = REPO_ROOT, *, script_dir: Path | None = None) -> Layout:
+    """Detect whether `root` uses the canonical source layout or the `.harness/` consumer layout."""
+    effective_script_dir = (
+        script_dir
+        if script_dir is not None
+        else (Path(__file__).resolve().parent if _same_path(root, REPO_ROOT) else None)
+    )
+    if effective_script_dir is not None and _is_dotdir_runtime_dir(effective_script_dir):
+        return DOTDIR_LAYOUT
+    dotdir = root / ".harness"
+    if (
+        (dotdir / "core.toml").is_file()
+        or (dotdir / "config.toml").is_file()
+        or (dotdir / "runtime").is_dir()
+    ):
+        return DOTDIR_LAYOUT
+    return SOURCE_LAYOUT
+
+
+def resolve_config_path(root: Path, explicit: Path | None = None) -> Path:
+    """Resolve the active project config path under `root`, honoring an explicit override."""
+    if explicit is not None:
+        return explicit
+    dotdir_cfg = root / DOTDIR_LAYOUT.config_rel
+    if dotdir_cfg.is_file():
+        return dotdir_cfg
+    legacy_cfg = root / SOURCE_LAYOUT.config_rel
+    if legacy_cfg.is_file():
+        return legacy_cfg
+    return root / detect_layout(root).config_rel
+
+
+CONFIG_PATH = resolve_config_path(REPO_ROOT)
 
 
 @dataclass(frozen=True, slots=True)
@@ -525,8 +609,8 @@ def parse_init(table: object) -> tuple[str, ...]:
 
 
 def agent_overrides(root: Path) -> tuple[str, ...]:
-    """Read [agents].allow_override leniently from harness.toml under `root`."""
-    target = root / "harness.toml"
+    """Read [agents].allow_override leniently from the active config under `root`."""
+    target = resolve_config_path(root)
     try:
         data = tomllib.loads(target.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
@@ -634,8 +718,8 @@ def _parse_ecosystem(value: object) -> EcosystemSettings:
     )
 
 
-def parse(data: dict[str, object]) -> HarnessConfig:
-    _check_keys(data, TOP_LEVEL_KEYS, "harness.toml")
+def parse(data: dict[str, object], *, config_label: str = "harness.toml") -> HarnessConfig:
+    _check_keys(data, TOP_LEVEL_KEYS, config_label)
     project = _table(data.get("project", {}), "project")
     _check_keys(project, PROJECT_KEYS, "project")
     secrets = _table(data.get("secrets", {}), "secrets")
@@ -690,22 +774,26 @@ def _union(first: tuple[str, ...], second: tuple[str, ...]) -> tuple[str, ...]:
     return first + tuple(name for name in second if name not in first)
 
 
-def merge(core: HarnessConfig, project: HarnessConfig) -> HarnessConfig:
+def merge(
+    core: HarnessConfig, project: HarnessConfig, *, layout: Layout = SOURCE_LAYOUT
+) -> HarnessConfig:
     """Core gates first; a project may add gates and controls, never shadow or drop core ones."""
+    core_label = layout.core_rel.as_posix()
+    cfg_label = layout.config_rel.as_posix()
     core_names = {gate.name for gate in core.gates}
     for gate in core.gates:
         if gate.group != "core":
-            raise ConfigError(f"harness/core.toml: gate `{gate.name}` must be in group `core`")
+            raise ConfigError(f"{core_label}: gate `{gate.name}` must be in group `core`")
     for gate in project.gates:
         if gate.name in core_names:
             raise ConfigError(
-                f"harness.toml: gate `{gate.name}` is a core gate defined in harness/core.toml; "
+                f"{cfg_label}: gate `{gate.name}` is a core gate defined in {core_label}; "
                 "a project cannot redefine it (pick another name)"
             )
         if gate.group == "core":
             raise ConfigError(
-                f"harness.toml: gate `{gate.name}` uses group `core`, which only "
-                "harness/core.toml may declare; use `stack` (or `harness`)"
+                f"{cfg_label}: gate `{gate.name}` uses group `core`, which only "
+                f"{core_label} may declare; use `stack` (or `harness`)"
             )
     controls = ControlsBaseline(
         required_gates=_union(core.controls.required_gates, project.controls.required_gates),
@@ -767,20 +855,22 @@ def _parse_pack_items(
     return items
 
 
-def load_pack(root: Path, name: str) -> Pack:
-    """Read harness/packs/<name>/pack.toml under `root`; every pack gate must be `stack`."""
+def load_pack(root: Path, name: str, *, layout: Layout | None = None) -> Pack:
+    """Read `<packs_rel>/<name>/pack.toml` under `root`; every pack gate must be `stack`."""
     if name not in SUPPORTED_PACKS:
         raise ConfigError(
             f"unsupported pack `{name}` (supported: {', '.join(sorted(SUPPORTED_PACKS))})"
         )
-    pack_dir = root / PACKS_RELATIVE / name
+    active_layout = detect_layout(root) if layout is None else layout
+    pack_dir = root / active_layout.packs_rel / name
     manifest = pack_dir / PACK_FILE
-    where = f"harness/packs/{name}/{PACK_FILE}"
+    where = f"{active_layout.packs_rel.as_posix()}/{name}/{PACK_FILE}"
     if not manifest.is_file():
+        cli_rel = (active_layout.runtime_rel / "cli.py").as_posix()
         raise ConfigError(
-            f"{where} does not exist; the pack `{name}` is enabled in harness.toml "
-            "but not installed (run `python scripts/harness/cli.py init --packs "
-            f"{name}`)"
+            f"{where} does not exist; the pack `{name}` is enabled in "
+            f"{active_layout.config_rel.as_posix()} "
+            f"but not installed (run `python {cli_rel} init --packs {name}`)"
         )
     data = _read(manifest)
     _check_keys(data, PACK_TOP_KEYS, where)
@@ -790,6 +880,7 @@ def load_pack(root: Path, name: str) -> Pack:
     if declared != name:
         raise ConfigError(f"{where}: [pack].name `{declared}` must equal the folder `{name}`")
     description = _str(meta.get("description"), f"{where} [pack].description")
+    has_plugin = (root / "plugin" / "plugin.json").is_file()
     rules = _str_list(meta.get("rules", []), f"{where} [pack].rules", allow_empty=True)
     for rule in rules:
         rule_path = (pack_dir / rule).resolve()
@@ -797,9 +888,8 @@ def load_pack(root: Path, name: str) -> Pack:
             rule_path.relative_to(pack_dir.resolve())
         except ValueError as exc:
             raise ConfigError(f"{where}: rule `{rule}` escapes the pack folder") from exc
-        if not rule_path.is_file():
+        if has_plugin and not rule_path.is_file():
             raise ConfigError(f"{where}: rule `{rule}` does not exist")
-    has_plugin = (root / "plugin" / "plugin.json").is_file()
     skills = _parse_pack_items(meta, "skills", where, root, has_plugin=has_plugin)
     agents = _parse_pack_items(meta, "agents", where, root, has_plugin=has_plugin)
     gates_cfg = parse({"gates": data.get("gates", [])})
@@ -825,13 +915,18 @@ def load_pack(root: Path, name: str) -> Pack:
     )
 
 
-def merge_packs(cfg: HarnessConfig, packs: tuple[Pack, ...]) -> HarnessConfig:
+def merge_packs(
+    cfg: HarnessConfig, packs: tuple[Pack, ...], *, layout: Layout = SOURCE_LAYOUT
+) -> HarnessConfig:
     """Insert enabled pack gates after the core gates; names must stay unique."""
     if not packs:
         return cfg
     core_count = sum(1 for gate in cfg.gates if gate.group == "core")
     core, project = cfg.gates[:core_count], cfg.gates[core_count:]
-    seen = {gate.name: "harness/core.toml or harness.toml" for gate in cfg.gates}
+    seen = {
+        gate.name: f"{layout.core_rel.as_posix()} or {layout.config_rel.as_posix()}"
+        for gate in cfg.gates
+    }
     pack_gates: list[Gate] = []
     for pack in packs:
         for gate in pack.gates:
@@ -845,17 +940,21 @@ def merge_packs(cfg: HarnessConfig, packs: tuple[Pack, ...]) -> HarnessConfig:
 
 
 def load(path: Path | None = None, *, harness_root: Path | None = None) -> HarnessConfig:
-    """Load harness.toml merged over harness/core.toml and the enabled packs next to it.
+    """Load config merged over core.toml and the enabled packs next to it.
 
-    When `harness_root` is provided (external mode), `harness/core.toml` and `harness/packs/`
+    When `harness_root` is provided (external mode), `core.toml` and `packs/`
     fall back to `harness_root` if they are not present next to `target`.
     """
-    target = CONFIG_PATH if path is None else path
+    target = resolve_config_path(REPO_ROOT) if path is None else path
     if not target.is_file():
         raise ConfigError(f"{target.as_posix()} does not exist")
-    core_path = target.parent / CORE_RELATIVE
-    if not core_path.is_file() and harness_root is not None:
-        fallback_core = harness_root / CORE_RELATIVE
+    is_dotdir_cfg = target.parent.name == ".harness" and target.name == "config.toml"
+    config_root = target.parent.parent if is_dotdir_cfg else target.parent
+    local_layout = DOTDIR_LAYOUT if is_dotdir_cfg else detect_layout(config_root)
+    core_path = config_root / local_layout.core_rel
+    harness_layout = detect_layout(harness_root) if harness_root is not None else None
+    if not core_path.is_file() and harness_root is not None and harness_layout is not None:
+        fallback_core = harness_root / harness_layout.core_rel
         if fallback_core.is_file():
             core_path = fallback_core
     if not core_path.is_file():
@@ -864,17 +963,26 @@ def load(path: Path | None = None, *, harness_root: Path | None = None) -> Harne
             "baseline (ADR-0011). Restore it from the harness."
         )
     core_data = _read(core_path)
+    core_label = local_layout.core_rel.as_posix()
     for key in core_data:
         if key not in CORE_KEYS:
-            raise ConfigError(f"harness/core.toml: unknown key `{key}` (allowed: controls, gates)")
-    merged = merge(parse(core_data), parse(_read(target)))
+            raise ConfigError(f"{core_label}: unknown key `{key}` (allowed: controls, gates)")
+    merged = merge(
+        parse(core_data, config_label=core_label),
+        parse(_read(target), config_label=local_layout.config_rel.as_posix()),
+        layout=local_layout,
+    )
     packs_list: list[Pack] = []
     for name in merged.packs:
-        if (target.parent / PACKS_RELATIVE / name / PACK_FILE).is_file() or harness_root is None:
-            packs_list.append(load_pack(target.parent, name))
+        if (
+            (config_root / local_layout.packs_rel / name / PACK_FILE).is_file()
+            or harness_root is None
+            or harness_layout is None
+        ):
+            packs_list.append(load_pack(config_root, name, layout=local_layout))
         else:
-            packs_list.append(load_pack(harness_root, name))
-    return merge_packs(merged, tuple(packs_list))
+            packs_list.append(load_pack(harness_root, name, layout=harness_layout))
+    return merge_packs(merged, tuple(packs_list), layout=local_layout)
 
 
 def _parse_catalog_profiles(raw_profiles: dict[str, object], where: str) -> dict[int, ProfileEntry]:
@@ -964,13 +1072,14 @@ def _parse_catalog_skills(raw_skills: dict[str, object], where: str) -> dict[str
     return skills
 
 
-def load_catalog(root: Path = REPO_ROOT) -> Catalog:
-    """Read and validate harness/catalog.toml under `root`."""
-    manifest = root / CATALOG_RELATIVE
+def load_catalog(root: Path = REPO_ROOT, *, layout: Layout | None = None) -> Catalog:
+    """Read and validate harness/catalog.toml (or .harness/catalog.toml) under `root`."""
+    active_layout = detect_layout(root) if layout is None else layout
+    manifest = root / active_layout.catalog_rel
     if not manifest.is_file():
         raise ConfigError(f"{manifest.as_posix()} does not exist")
     data = _read(manifest)
-    where = "harness/catalog.toml"
+    where = active_layout.catalog_rel.as_posix()
     _check_keys(data, CATALOG_TOP_KEYS, where)
     profiles = _parse_catalog_profiles(
         _table(data.get("profiles", {}), f"{where} [profiles]"), where

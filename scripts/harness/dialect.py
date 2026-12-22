@@ -8,6 +8,7 @@ gates rather than a local hooks file.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +25,11 @@ KNOWN_EVENTS: frozenset[str] = frozenset()
 TOOL_EVENTS: frozenset[str] = frozenset()
 QUOTES_RULE_APPLIES_TO_THIRD_PARTY = False
 IS_HOOKLESS = True
+
+_SOURCE_RUNTIME_RE = re.compile(r"(^|\s)(\.\./)?scripts/harness/")
+_SOURCE_PACKS_RE = re.compile(r"(^|\s)(\.\./)?harness/packs/")
+_DOTDIR_RUNTIME_RE = re.compile(r"(^|\s)(\.\./)?\.harness/runtime/")
+_DOTDIR_PACKS_RE = re.compile(r"(^|\s)(\.\./)?\.harness/packs/")
 
 
 @dataclass(frozen=True)
@@ -82,9 +88,33 @@ def insert_kit(stripped: dict[str, object], rendered: dict[str, object]) -> dict
     return dict(stripped)
 
 
-def add_pack_hooks(doc: dict[str, object], packs: Sequence[config.Pack]) -> None:
+def rewrite_command_for_layout(command: str, layout: config.Layout = config.SOURCE_LAYOUT) -> str:
+    """Rewrite kit runtime and pack paths in `command` to match `layout`."""
+    runtime_prefix = f"{layout.runtime_rel.as_posix()}/"
+    packs_prefix = f"{layout.packs_rel.as_posix()}/"
+    if layout.name == "dotdir":
+        rewritten = _SOURCE_RUNTIME_RE.sub(rf"\g<1>\g<2>{runtime_prefix}", command)
+        return _SOURCE_PACKS_RE.sub(rf"\g<1>\g<2>{packs_prefix}", rewritten)
+    rewritten = _DOTDIR_RUNTIME_RE.sub(rf"\g<1>\g<2>{runtime_prefix}", command)
+    return _DOTDIR_PACKS_RE.sub(rf"\g<1>\g<2>{packs_prefix}", rewritten)
+
+
+def rewrite_doc_for_layout(
+    doc: dict[str, object], layout: config.Layout = config.SOURCE_LAYOUT
+) -> dict[str, object]:
+    """Return a shallow copy of `doc` unchanged for hookless targets."""
+    del layout
+    return dict(doc)
+
+
+def add_pack_hooks(
+    doc: dict[str, object],
+    packs: Sequence[config.Pack],
+    *,
+    layout: config.Layout | None = None,
+) -> None:
     """No-op for hookless targets: pack hooks are not written locally."""
-    del doc, packs
+    del doc, packs, layout
 
 
 def dump(doc: dict[str, object]) -> bytes:

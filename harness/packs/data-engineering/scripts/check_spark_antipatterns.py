@@ -9,9 +9,20 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 
-HARNESS_DIR = Path(__file__).resolve().parents[4] / "scripts" / "harness"
+
+def _resolve_harness_dir() -> Path:
+    here = Path(__file__).resolve()
+    dotdir_runtime = here.parents[3] / "runtime"
+    if (dotdir_runtime / "check_secrets.py").is_file():
+        return dotdir_runtime
+    return here.parents[4] / "scripts" / "harness"
+
+
+HARNESS_DIR = _resolve_harness_dir()
 if str(HARNESS_DIR) not in sys.path:
     sys.path.insert(0, str(HARNESS_DIR))
+
+ROOT_MARKERS = (".harness/config.toml", "harness.toml", ".git")
 
 RUNTIME_MISSING = "harness runtime not found (scripts/harness/check_secrets.py)"
 ALLOW_MARKER = "spark-antipatterns: allow"
@@ -72,7 +83,7 @@ def _runtime_found() -> bool:
 def find_root(start: Path | None = None) -> Path:
     current = (start or Path.cwd()).resolve()
     for candidate in (current, *current.parents):
-        if (candidate / "harness.toml").is_file() or (candidate / ".git").exists():
+        if any((candidate / marker).exists() for marker in ROOT_MARKERS):
             return candidate
     return current
 

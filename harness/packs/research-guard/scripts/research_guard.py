@@ -30,7 +30,7 @@ from typing import cast
 from urllib.parse import urlsplit
 
 LINKS_REL = "docs/links.txt"
-ROOT_MARKERS = ("harness.toml", ".git")
+ROOT_MARKERS = (".harness/config.toml", "harness.toml", ".git")
 SCRIPT_ROOT = Path(__file__).resolve().parents[4]  # <root>/harness/packs/research-guard/scripts
 
 SEARCH_TOOLS = re.compile(r"search_web|web_?search|google_?search|bing", re.IGNORECASE)

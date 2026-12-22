@@ -181,7 +181,7 @@ def resolve_stop_root(cwd: str, repo_root: Path = REPO_ROOT) -> Path:
 def fast_verify(root: Path | None = None) -> tuple[bool, str]:
     target = REPO_ROOT if root is None else root
     same_root = target.resolve() == REPO_ROOT.resolve()
-    config_path = None if same_root else (target / "harness.toml")
+    config_path = None if same_root else config.resolve_config_path(target)
     try:
         cfg = config.load(config_path, harness_root=None if same_root else REPO_ROOT)
     except ConfigError as exc:
@@ -654,24 +654,41 @@ def default_stale_worktree_notice(root: Path | None = None) -> str | None:
     )
 
 
+def _config_root_for(target: Path) -> Path:
+    if target.parent.name == ".harness" and target.name == "config.toml":
+        return target.parent.parent
+    return target.parent
+
+
 def default_config_notice(config_path: Path | None = None, root: Path | None = None) -> str | None:
-    target = config.CONFIG_PATH if config_path is None else config_path
-    resolved_root = (
-        (target.parent if config_path is not None else REPO_ROOT) if root is None else root
+    if root is not None:
+        resolved_root = root
+        target = config.resolve_config_path(resolved_root, config_path)
+    elif config_path is not None:
+        target = config_path
+        resolved_root = _config_root_for(target)
+    else:
+        resolved_root = REPO_ROOT
+        target = config.resolve_config_path(resolved_root)
+    active_layout = (
+        config.DOTDIR_LAYOUT
+        if (target.parent.name == ".harness" and target.name == "config.toml")
+        else config.detect_layout(resolved_root)
     )
+    cfg_label = active_layout.config_rel.as_posix()
+    cli_label = (active_layout.runtime_rel / "cli.py").as_posix()
     tamper_msg = default_tamper_notice(resolved_root)
     stale_msg = default_stale_worktree_notice(resolved_root)
     if not target.is_file():
         missing = (
-            "Harness: `harness.toml` not found in this repository. "
-            "Run `python scripts/harness/cli.py init`."
+            f"Harness: `{cfg_label}` not found in this repository. Run `python {cli_label} init`."
         )
         notices = [msg for msg in (missing, tamper_msg, stale_msg) if msg]
         return "\n\n".join(notices)
     try:
         cfg = config.load(target)
     except ConfigError as exc:
-        invalid = f"Harness config invalid (`harness.toml`): {exc}"
+        invalid = f"Harness config invalid (`{cfg_label}`): {exc}"
         notices = [msg for msg in (invalid, tamper_msg, stale_msg) if msg]
         return "\n\n".join(notices)
     controls_msg = _controls_notice(cfg)

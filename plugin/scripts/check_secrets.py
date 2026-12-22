@@ -677,16 +677,18 @@ def scan_files(
 
 def load_settings(
     config_path: Path | None = None,
+    root: Path | None = None,
 ) -> tuple[
     tuple[str, ...],
     tuple[PatternRule, ...],
     tuple[str, ...],
     tuple[re.Pattern[str], ...],
 ]:
-    """Secret settings from harness.toml; standalone mode or missing file returns empty tuples."""
+    """Secret settings from active config; standalone mode or missing file returns empty tuples."""
     if _CONFIG_MODULE is None:
         return (), (), (), ()
-    target = _CONFIG_MODULE.CONFIG_PATH if config_path is None else config_path
+    effective_root = REPO_ROOT if root is None else root
+    target = _CONFIG_MODULE.resolve_config_path(effective_root, config_path)
     if not isinstance(target, Path) or not target.is_file():
         return (), (), (), ()
     cfg = _CONFIG_MODULE.load(target)
@@ -865,9 +867,17 @@ def main(
     effective_root = root if parsed.repo_root is None else parsed.repo_root
     effective_config = config_path if parsed.config is None else parsed.config
     if effective_config is None and parsed.repo_root is not None:
-        effective_config = effective_root / "harness.toml"
+        if _CONFIG_MODULE is not None:
+            effective_config = _CONFIG_MODULE.resolve_config_path(effective_root)
+        else:
+            dotdir_cfg = effective_root / ".harness" / "config.toml"
+            effective_config = (
+                dotdir_cfg if dotdir_cfg.is_file() else (effective_root / "harness.toml")
+            )
     try:
-        exempt, extra, safe_values, safe_patterns = load_settings(effective_config)
+        exempt, extra, safe_values, safe_patterns = load_settings(
+            effective_config, root=effective_root
+        )
     except Exception as exc:
         if _CONFIG_MODULE is not None and isinstance(exc, _CONFIG_MODULE.ConfigError):
             print(f"HARNESS CONFIG INVALID: {exc}")

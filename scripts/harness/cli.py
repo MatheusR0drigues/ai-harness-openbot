@@ -29,23 +29,35 @@ USAGE = (
     "usage: cli.py hook <event> --agent antigravity | verify [--fast] | doctor | init [--packs ...]"
 )
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _detect_runtime_rel(script_file: Path, root: Path) -> str:
+    try:
+        relative = script_file.resolve().parent.relative_to(root.resolve()).as_posix()
+    except (OSError, ValueError):
+        return "scripts/harness"
+    return ".harness/runtime" if relative == ".harness/runtime" else "scripts/harness"
+
+
+RUNTIME_REL = _detect_runtime_rel(Path(__file__), REPO_ROOT)
 STATE_DIR = Path(tempfile.gettempdir()) / "ai-harness"
 SNAPSHOT_TTL = 30.0
-PROTECTED_MODULES = (
-    "scripts/harness/cli.py",
-    "scripts/harness/hook.py",
-    "scripts/harness/guards.py",
-    "scripts/harness/payload.py",
-    "scripts/harness/config.py",
-    "scripts/harness/dialect.py",
-    "scripts/harness/check_secrets.py",
-    "scripts/harness/check_untrusted.py",
-    "scripts/harness/check_structure.py",
-    "scripts/harness/check_controls.py",
-    "scripts/harness/check_code_risks.py",
-    "scripts/harness/verify.py",
-    "scripts/harness/check_tamper.py",
+_PROTECTED_FILENAMES = (
+    "cli.py",
+    "hook.py",
+    "guards.py",
+    "payload.py",
+    "config.py",
+    "dialect.py",
+    "check_secrets.py",
+    "check_untrusted.py",
+    "check_structure.py",
+    "check_controls.py",
+    "check_code_risks.py",
+    "verify.py",
+    "check_tamper.py",
 )
+PROTECTED_MODULES = tuple("{}/{}".format(RUNTIME_REL, name) for name in _PROTECTED_FILENAMES)
 
 PROTECTED_SET = frozenset(PROTECTED_MODULES)
 SESSION_SAFE = re.compile(r"[^A-Za-z0-9_.-]")
@@ -297,8 +309,8 @@ def _crash_response(rest: List[str], exc: BaseException) -> int:
     is_pre = rest[:1] == ["pre"]
     message = (
         "BLOCKED: the harness hook crashed ({}: {}). Fix the harness (run `python "
-        "scripts/harness/verify.py`) or ask the human."
-    ).format(type(exc).__name__, exc)
+        "{}/verify.py`) or ask the human."
+    ).format(type(exc).__name__, exc, RUNTIME_REL)
     if is_pre:
         return block_pre(rest, message)
     sys.stderr.write("WARNING: " + message[len("BLOCKED: ") :] + "\n")

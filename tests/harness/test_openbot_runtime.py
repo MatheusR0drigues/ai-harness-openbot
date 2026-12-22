@@ -122,11 +122,20 @@ def test_spec_dag_runner_dry_run_and_init_ci_projection(tmp_path: Path) -> None:
     proj = tmp_path / "proj"
     proj.mkdir()
     assert init.main(["--target", str(proj)], source=REPO_ROOT) == 0
-    assert (proj / ".github" / "workflows" / "harness-verify.yml").is_file()
+    wf = proj / ".github" / "workflows" / "harness-verify.yml"
+    assert wf.is_file()
+    wf_text = wf.read_text(encoding="utf-8")
+    assert "python .harness/runtime/check_tamper.py" in wf_text
+    assert "python .harness/runtime/verify.py" in wf_text
+    assert "scripts/harness/" not in wf_text
     assert not (proj / ".agents" / "hooks.json").exists()
+    assert not (proj / "scripts").exists()
+    assert not (proj / "harness").exists()
+    assert (proj / ".harness" / "config.toml").is_file()
+    assert (proj / ".harness" / "baseline.json").is_file()
     assert check_tamper.verify(proj) == []
 
-    target_dag = proj / "scripts" / "harness" / "dag_runner.py"
+    target_dag = proj / ".harness" / "runtime" / "dag_runner.py"
     target_dag.write_text(target_dag.read_text(encoding="utf-8") + "# changed\n", encoding="utf-8")
     assert check_tamper.verify(proj) != []
     with pytest.raises(dag_runner.DagError):

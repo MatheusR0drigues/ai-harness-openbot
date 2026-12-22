@@ -237,9 +237,10 @@ def scan_files(
     return findings
 
 
-def load_settings(config_path: Path | None = None) -> ScanSettings:
-    """`[code_risks]` from harness.toml; a missing file means the sensor stays inert."""
-    target = config.CONFIG_PATH if config_path is None else config_path
+def load_settings(config_path: Path | None = None, root: Path | None = None) -> ScanSettings:
+    """`[code_risks]` from active config; a missing file means the sensor stays inert."""
+    effective_root = REPO_ROOT if root is None else root
+    target = config.resolve_config_path(effective_root, config_path)
     if not target.is_file():
         return ScanSettings()
     return config.load(target).code_risks
@@ -252,12 +253,24 @@ def main(
 ) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     try:
-        settings = load_settings(config_path)
+        settings = load_settings(config_path, root=root)
     except ConfigError as exc:
         print(f"HARNESS CONFIG INVALID: {exc}")
         return 1
     if not settings.include and not args:
-        print("WARNING: no code paths configured (see [code_risks] in harness.toml)")
+        active_layout = (
+            config.DOTDIR_LAYOUT
+            if (
+                config_path is not None
+                and config_path.parent.name == ".harness"
+                and config_path.name == "config.toml"
+            )
+            else config.detect_layout(root)
+        )
+        print(
+            "WARNING: no code paths configured "
+            f"(see [code_risks] in {active_layout.config_rel.as_posix()})"
+        )
         return 0
     files = check_secrets.expand_targets(args, root)
     include = () if args else settings.include

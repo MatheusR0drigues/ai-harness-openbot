@@ -6,22 +6,25 @@
       [--dry-run] [--force]
 
 Run it from the ai-harness source repository (or point `--target` at the project). It writes:
-  kit-owned      scripts/harness/*.py, harness/core.toml, harness/baseline.json,
+  kit-owned      .harness/runtime/*.py (excluding init.py and catalog.py),
+                 .harness/core.toml, .harness/baseline.json, .harness/catalog.toml,
                  .agents/rules/{security,ai-security,behavior,testing}.md,
                  .agents/agents/<agent>.md, .agents/skills/<skill>/**,
-                 harness/packs/<pack>/** and pack rules/skills/agents under .agents/
-  project-owned  AGENTS.md, harness.toml, .github/workflows/harness-verify.yml,
+                 .harness/packs/<pack>/** (without rules/) and pack assets under .agents/
+  project-owned  AGENTS.md, .harness/config.toml, .github/workflows/harness-verify.yml,
                  .agents/rules/{anti-patterns,product,structure,tech}.md,
-                 docs/adr/0000-template.md, docs/links.txt (research-guard only)
+                 docs/adr/0000-template.md (profile != 1), docs/links.txt (research-guard only)
 
 Project-owned files are created once and never overwritten (not even with `--force`), so a
-re-run upgrades the kit without touching what the project wrote. The rule seeds named in
-`[init] skip_templates` of the target's harness.toml are reported as skipped and never read,
-created or changed. A kit-owned file that differs
-from the kit is a conflict: nothing is written unless `--force` is given. The hooks file is
-merged: missing kit entries are added and every other entry is kept as is; a kit entry that
-differs from the kit (or a retired pack group) is a conflict, and `--force` replaces only the
-kit entries. An invalid hooks file stops the run before any write. The whole plan is
+re-run upgrades the kit without touching what the project wrote. Legacy consumers (`harness.toml`,
+`scripts/harness/`, `harness/`) are safely migrated to `.harness/` with atomic writes before
+removing allowlisted kit-owned legacy artifacts and empty legacy directories (`os.rmdir`).
+The rule seeds named in `[init] skip_templates` of the target's `.harness/config.toml` (or
+legacy `harness.toml`) are reported as skipped and never read, created or changed. A kit-owned
+file that differs from the kit is a conflict: nothing is written unless `--force` is given.
+The hooks file is merged: missing kit entries are added and every other entry is kept as is; a kit
+entry that differs from the kit (or a retired pack group) is a conflict, and `--force` replaces
+only the kit entries. An invalid hooks file stops the run before any write. The whole plan is
 computed and validated before the first write, so an invalid request or a conflict writes
 nothing; each file is then replaced atomically, but an OS error in the middle of the apply step
 can leave earlier files written (re-run after fixing the cause). No CI propagation workflow,
@@ -52,8 +55,17 @@ import dialect
 from config import Catalog, ConfigError, Pack
 
 SOURCE_ROOT = config.REPO_ROOT
+TARGET_LAYOUT = config.DOTDIR_LAYOUT
+OMITTED_CONSUMER_SCRIPTS = frozenset({"init.py", "catalog.py"})
+EXTRA_LEGACY_RUNTIME_SCRIPTS = frozenset({"init.py", "catalog.py", "dag_runner.py"})
+TARGET_RUNTIME = TARGET_LAYOUT.runtime_rel.as_posix()
+TARGET_CORE = TARGET_LAYOUT.core_rel.as_posix()
+TARGET_CONFIG = TARGET_LAYOUT.config_rel.as_posix()
+TARGET_BASELINE = TARGET_LAYOUT.baseline_rel.as_posix()
+TARGET_CATALOG = TARGET_LAYOUT.catalog_rel.as_posix()
+TARGET_PACKS = TARGET_LAYOUT.packs_rel.as_posix()
 TEMPLATES = Path("harness") / "templates"
-KIT_SCRIPTS = Path("scripts") / "harness"
+KIT_SCRIPTS = config.SOURCE_LAYOUT.runtime_rel
 CORE_RULES = ("security.md", "ai-security.md", "behavior.md", "testing.md")
 CORE_AGENTS = ("researcher", "planner", "implementer", "code-reviewer", "security-auditor")
 CORE_SKILLS = (
@@ -90,8 +102,19 @@ USAGE = (
     "[--skills CSV] [--exclude-skills CSV] [--sync-config] "
     "[--catalog | --recommend] [--json] [--dry-run] [--force]"
 )
-WRITE_STATUSES = frozenset({"create", "overwrite", "merge"})
-REPORT_STATUSES = ("create", "overwrite", "unchanged", "kept", "conflict", "merge", "skipped")
+WRITE_STATUSES = frozenset({"create", "overwrite", "merge", "migrate"})
+MUTATION_STATUSES = WRITE_STATUSES | frozenset({"remove"})
+REPORT_STATUSES = (
+    "create",
+    "overwrite",
+    "unchanged",
+    "kept",
+    "conflict",
+    "merge",
+    "migrate",
+    "remove",
+    "skipped",
+)
 
 
 class InitError(ValueError):
@@ -119,7 +142,7 @@ class Options:
 @dataclass(frozen=True, slots=True)
 class Action:
     path: str  # POSIX path relative to the target
-    status: str  # create | unchanged | overwrite | conflict | kept | merge | skipped
+    status: str  # create|overwrite|unchanged|kept|conflict|merge|migrate|remove|skipped
     data: bytes
 
 
@@ -307,17 +330,70 @@ def _tree(folder: Path, root: Path | None = None) -> Iterator[Path]:
                 yield path
 
 
+_PACKS_REF_RE = re.compile(r"(?<![.\w])harness/packs/")
+_RUNTIME_REF_RE = re.compile(r"(?<![.\w])scripts/harness/")
+
+
+def _rewrite_core_toml(data: bytes) -> bytes:
+    """Rewrite runtime script references in core.toml for `.harness/` and validate TOML."""
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise InitError(f"{TARGET_CORE} is not valid UTF-8 ({exc})") from exc
+    rewritten = _RUNTIME_REF_RE.sub(f"{TARGET_RUNTIME}/", text)
+    try:
+        parsed = tomllib.loads(rewritten)
+    except tomllib.TOMLDecodeError as exc:
+        raise InitError(f"rewritten {TARGET_CORE} is invalid ({exc})") from exc
+    for key in parsed:
+        if key not in config.CORE_KEYS:
+            raise InitError(f"rewritten {TARGET_CORE} has unknown key `{key}`")
+    try:
+        config.parse(parsed, config_label=TARGET_CORE)
+    except ConfigError as exc:
+        raise InitError(f"rewritten {TARGET_CORE} is invalid ({exc})") from exc
+    return rewritten.encode("utf-8")
+
+
+def _rewrite_pack_toml(data: bytes, pack_name: str) -> bytes:
+    """Rewrite pack/runtime path references in pack.toml for `.harness/` and validate TOML."""
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise InitError(f"pack `{pack_name}` manifest is not valid UTF-8 ({exc})") from exc
+    rewritten = _PACKS_REF_RE.sub(f"{TARGET_PACKS}/", text)
+    rewritten = _RUNTIME_REF_RE.sub(f"{TARGET_RUNTIME}/", rewritten)
+    where = f"{TARGET_PACKS}/{pack_name}/{config.PACK_FILE}"
+    try:
+        parsed = tomllib.loads(rewritten)
+    except tomllib.TOMLDecodeError as exc:
+        raise InitError(f"rewritten {where} is invalid ({exc})") from exc
+    unknown = set(parsed) - config.PACK_TOP_KEYS
+    if unknown:
+        raise InitError(f"rewritten {where} has unknown keys: {', '.join(sorted(unknown))}")
+    try:
+        config.parse({"gates": parsed.get("gates", [])}, config_label=where)
+    except ConfigError as exc:
+        raise InitError(f"rewritten {where} is invalid ({exc})") from exc
+    return rewritten.encode("utf-8")
+
+
 def kit_files(source: Path) -> Iterator[tuple[str, bytes]]:
-    """Kit-owned runtime: scripts/harness/*.py, core.toml, and the standalone Core Bundle."""
+    """Kit-owned runtime: .harness/runtime/*.py, .harness/core.toml, catalog, Core Bundle."""
     scripts = sorted((source / KIT_SCRIPTS).glob("*.py"))
     if not scripts:
         raise InitError(f"kit source `{source.as_posix()}` has no {KIT_SCRIPTS.as_posix()}/")
     for path in scripts:
-        yield (KIT_SCRIPTS / path.name).as_posix(), _read_bytes(path, source)
-    yield config.CORE_RELATIVE.as_posix(), _read_bytes(source / config.CORE_RELATIVE, source)
+        if path.name in OMITTED_CONSUMER_SCRIPTS:
+            continue
+        yield f"{TARGET_RUNTIME}/{path.name}", _read_bytes(path, source)
+    yield (
+        TARGET_CORE,
+        _rewrite_core_toml(_read_bytes(source / config.CORE_RELATIVE, source)),
+    )
     catalog_path = source / config.CATALOG_RELATIVE
     if catalog_path.is_file() or catalog_path.is_symlink():
-        yield config.CATALOG_RELATIVE.as_posix(), _read_bytes(catalog_path, source)
+        yield TARGET_CATALOG, _read_bytes(catalog_path, source)
 
     plugin_root = source / "plugin"
     _ensure_safe_source(plugin_root, source, allow_dir=True)
@@ -339,14 +415,19 @@ def kit_files(source: Path) -> Iterator[tuple[str, bytes]]:
 
 def load_packs(source: Path, names: Sequence[str]) -> tuple[Pack, ...]:
     try:
-        return tuple(config.load_pack(source, name) for name in names)
+        return tuple(config.load_pack(source, name, layout=config.SOURCE_LAYOUT) for name in names)
     except ConfigError as exc:
         raise InitError(f"kit pack is invalid: {exc}") from exc
 
 
 def pack_files(source: Path, pack: Pack) -> Iterator[tuple[str, bytes]]:
     for path in _tree(pack.root, root=pack.root):
-        yield path.relative_to(source).as_posix(), _read_bytes(path, pack.root)
+        rel_in_pack = path.relative_to(pack.root).as_posix()
+        if rel_in_pack == "rules" or rel_in_pack.startswith("rules/"):
+            continue
+        raw = _read_bytes(path, pack.root)
+        data = _rewrite_pack_toml(raw, pack.name) if rel_in_pack == config.PACK_FILE else raw
+        yield f"{TARGET_PACKS}/{pack.name}/{rel_in_pack}", data
     for rule in pack.rules:
         yield f".agents/rules/{Path(rule).name}", _read_bytes(pack.root / rule, pack.root)
     if not (pack.skills or pack.agents):
@@ -387,22 +468,21 @@ def extra_skill_files(source: Path, skills: Sequence[str]) -> Iterator[tuple[str
 
 
 def render_hooks(source: Path, packs: Sequence[Pack]) -> bytes:
-    """The hooks template verbatim, plus the hooks of every pack declaring them (dialect)."""
+    """The hooks template rewritten for `.harness/`, plus the hooks of every pack declaring them."""
     template = _read_bytes(source / TEMPLATES / HOOKS_TEMPLATE)
-    with_hooks = [pack for pack in packs if pack.hooks]
-    if not with_hooks:
-        return template
     try:
         loaded: object = json.loads(template.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise InitError(f"{HOOKS_TEMPLATE} template is not valid JSON ({exc})") from exc
     if not isinstance(loaded, dict):
         raise InitError(f"{HOOKS_TEMPLATE} template must be a JSON object")
-    data = cast(dict[str, object], loaded)
-    try:
-        dialect.add_pack_hooks(data, with_hooks)
-    except dialect.HooksFileError as exc:
-        raise InitError(f"{HOOKS_TEMPLATE} template is invalid ({exc})") from exc
+    data = dialect.rewrite_doc_for_layout(cast(dict[str, object], loaded), TARGET_LAYOUT)
+    with_hooks = [pack for pack in packs if pack.hooks]
+    if with_hooks:
+        try:
+            dialect.add_pack_hooks(data, with_hooks, layout=TARGET_LAYOUT)
+        except dialect.HooksFileError as exc:
+            raise InitError(f"{HOOKS_TEMPLATE} template is invalid ({exc})") from exc
     return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
@@ -583,6 +663,19 @@ def sync_harness_toml(
     return updated.encode("utf-8")
 
 
+_TEMPLATE_RUNTIME_RE = re.compile(r"(?<![.\w/])scripts/harness/")
+_TEMPLATE_CORE_RE = re.compile(r"(?<![.\w/])harness/core\.toml\b")
+_TEMPLATE_CONFIG_RE = re.compile(r"(?<![.\w/])harness\.toml\b")
+
+
+def _render_project_template(data: bytes) -> bytes:
+    text = data.decode("utf-8-sig")
+    text = _TEMPLATE_RUNTIME_RE.sub(f"{TARGET_RUNTIME}/", text)
+    text = _TEMPLATE_CORE_RE.sub(TARGET_CORE, text)
+    text = _TEMPLATE_CONFIG_RE.sub(TARGET_CONFIG, text)
+    return text.encode("utf-8")
+
+
 def project_files(
     source: Path,
     target: Path,
@@ -592,37 +685,52 @@ def project_files(
     skills: Sequence[str] = (),
 ) -> Iterator[tuple[str, bytes]]:
     for destination, template in PROJECT_TEMPLATES:
-        yield destination, _read_bytes(source / TEMPLATES / template)
+        yield destination, _render_project_template(_read_bytes(source / TEMPLATES / template))
     for pack in packs:
         for destination, template in PACK_PROJECT_TEMPLATES.get(pack, ()):
             yield destination, _read_bytes(source / TEMPLATES / template)
     yield (
-        "harness.toml",
+        TARGET_CONFIG,
         render_harness_toml(source, project_name(target), packs, profile=profile, skills=skills),
     )
-    yield ADR_TEMPLATE, _read_bytes(source / ADR_TEMPLATE)
+    if profile != 1:
+        yield ADR_TEMPLATE, _read_bytes(source / ADR_TEMPLATE)
 
 
-def _safe_target_harness_toml(target: Path) -> Path | None:
-    path = target / "harness.toml"
-    if path.is_symlink() or os.path.islink(path):
-        raise InitError("`harness.toml` is a symlink; refusing to read")
-    if not _is_within(path.resolve(), target.resolve()):
-        raise InitError("`harness.toml` resolves outside the target; refusing to read")
-    return path if path.is_file() else None
+def _has_symlink_component(root: Path, relative: str) -> bool:
+    current = root
+    for part in Path(relative).parts:
+        current = current / part
+        if current.is_symlink() or os.path.islink(current):
+            return True
+    return False
+
+
+def _safe_target_config(target: Path) -> Path | None:
+    resolved_target = target.resolve()
+    for candidate_rel in (TARGET_CONFIG, "harness.toml"):
+        if _has_symlink_component(target, candidate_rel):
+            raise InitError(f"`{candidate_rel}` is a symlink; refusing to read")
+        path = target / candidate_rel
+        if not _is_within(path.resolve(), resolved_target):
+            raise InitError(f"`{candidate_rel}` resolves outside the target; refusing to read")
+        if path.is_file():
+            return path
+    return None
 
 
 def skip_names(target: Path) -> frozenset[str]:
-    """Rule seeds the target asks to skip: only [init] of its harness.toml is validated (D15)."""
-    path = _safe_target_harness_toml(target)
+    """Rule seeds the target asks to skip: only [init] of its config is validated (D15)."""
+    path = _safe_target_config(target)
     if path is None:
         return frozenset()
+    label = path.relative_to(target).as_posix()
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise InitError(f"harness.toml is not valid TOML ({exc})") from exc
+        raise InitError(f"{label} is not valid TOML ({exc})") from exc
     except OSError as exc:
-        raise InitError(f"harness.toml cannot be read ({exc})") from exc
+        raise InitError(f"{label} cannot be read ({exc})") from exc
     table = data.get("init")
     if table is None:
         return frozenset()
@@ -679,15 +787,16 @@ def hooks_action(target: Path, rendered: bytes, force: bool) -> Action:
 
 
 def _existing_selection(target: Path) -> tuple[int | None, tuple[str, ...], tuple[str, ...]]:
-    path = _safe_target_harness_toml(target)
+    path = _safe_target_config(target)
     if path is None:
         return None, (), ()
+    label = path.relative_to(target).as_posix()
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise InitError(f"harness.toml is not valid TOML ({exc})") from exc
+        raise InitError(f"{label} is not valid TOML ({exc})") from exc
     except OSError as exc:
-        raise InitError(f"harness.toml cannot be read ({exc})") from exc
+        raise InitError(f"{label} cannot be read ({exc})") from exc
 
     project = data.get("project")
     raw_profile = (
@@ -822,6 +931,89 @@ def _resolve_selection(source: Path, target: Path, options: Options) -> _Resolve
     )
 
 
+def _legacy_kit_allowlist(source: Path) -> set[str]:
+    allowed: set[str] = {
+        config.SOURCE_LAYOUT.core_rel.as_posix(),
+        config.SOURCE_LAYOUT.baseline_rel.as_posix(),
+        config.SOURCE_LAYOUT.catalog_rel.as_posix(),
+    }
+    for path in (source / KIT_SCRIPTS).glob("*.py"):
+        allowed.add((KIT_SCRIPTS / path.name).as_posix())
+    for name in EXTRA_LEGACY_RUNTIME_SCRIPTS:
+        allowed.add((KIT_SCRIPTS / name).as_posix())
+    for pack_name in sorted(config.SUPPORTED_PACKS):
+        pack_dir = source / config.SOURCE_LAYOUT.packs_rel / pack_name
+        if not pack_dir.is_dir():
+            continue
+        for path in _tree(pack_dir, root=pack_dir):
+            allowed.add(path.relative_to(source).as_posix())
+    return allowed
+
+
+def _validate_legacy_config_if_present(path: Path, rel_label: str) -> None:
+    try:
+        config.parse(tomllib.loads(path.read_text(encoding="utf-8-sig")), config_label=rel_label)
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError, ConfigError, OSError) as exc:
+        raise InitError(f"{rel_label} is not valid TOML ({exc})") from exc
+
+
+def _plan_legacy_migration(
+    source: Path,
+    target: Path,
+    actions: list[Action],
+    options: Options,
+    selection: _ResolvedSelection,
+) -> list[Action]:
+    resolved_target = target.resolve()
+    dotdir_cfg = target / TARGET_CONFIG
+    legacy_cfg = target / "harness.toml"
+    remove_legacy_cfg = False
+
+    if legacy_cfg.exists() or _has_symlink_component(target, "harness.toml"):
+        if _has_symlink_component(target, "harness.toml"):
+            raise InitError("`harness.toml` is a symlink; refusing to migrate")
+        if not _is_within(legacy_cfg.resolve(), resolved_target):
+            raise InitError("`harness.toml` resolves outside the target; refusing to migrate")
+        if legacy_cfg.is_file():
+            if not dotdir_cfg.exists():
+                legacy_bytes = legacy_cfg.read_bytes()
+                migrated_bytes = (
+                    sync_harness_toml(
+                        legacy_bytes,
+                        profile=selection.profile,
+                        packs=selection.packs,
+                        skills=selection.config_skills,
+                    )
+                    if options.sync_config
+                    else legacy_bytes
+                )
+                actions = [
+                    Action(TARGET_CONFIG, "migrate", migrated_bytes)
+                    if action.path == TARGET_CONFIG
+                    else action
+                    for action in actions
+                ]
+                remove_legacy_cfg = True
+            elif dotdir_cfg.is_file():
+                _validate_legacy_config_if_present(dotdir_cfg, TARGET_CONFIG)
+                remove_legacy_cfg = True
+
+    removals: list[Action] = []
+    for rel_path in sorted(_legacy_kit_allowlist(source)):
+        candidate = target / rel_path
+        if _has_symlink_component(target, rel_path):
+            if candidate.exists() or candidate.is_symlink() or os.path.islink(candidate):
+                raise InitError(f"`{rel_path}` is a symlink; refusing to remove")
+            continue
+        if not _is_within(candidate.resolve(), resolved_target):
+            raise InitError(f"`{rel_path}` resolves outside the target; refusing to remove")
+        if candidate.is_file():
+            removals.append(Action(rel_path, "remove", b""))
+    if remove_legacy_cfg:
+        removals.append(Action("harness.toml", "remove", b""))
+    return sorted([*actions, *removals], key=lambda item: item.path)
+
+
 def plan(source: Path, options: Options) -> list[Action]:
     """Every file the projection touches, decided before anything is written."""
     target = check_target(source, options.target)
@@ -848,7 +1040,7 @@ def plan(source: Path, options: Options) -> list[Action]:
             raise InitError(f"two kit sources want to write `{relative}` with different content")
         kit_map[relative] = data
     # The hooks digest covers only the kit entries, which a merge copies from the rendered file.
-    kit_map[check_tamper.BASELINE_REL] = check_tamper.render_baseline(kit_map)
+    kit_map[TARGET_BASELINE] = check_tamper.render_baseline(kit_map, layout=TARGET_LAYOUT)
     for relative, data in kit_map.items():
         entries[relative] = (data, True)
     for relative, data in project_files(
@@ -871,8 +1063,8 @@ def plan(source: Path, options: Options) -> list[Action]:
         )
         for relative, (data, owned) in sorted(entries.items())
     ]
-    if options.sync_config and (target / "harness.toml").is_file():
-        current = (target / "harness.toml").read_bytes()
+    if options.sync_config and (target / TARGET_CONFIG).is_file():
+        current = (target / TARGET_CONFIG).read_bytes()
         synced = sync_harness_toml(
             current,
             profile=selection.profile,
@@ -881,10 +1073,10 @@ def plan(source: Path, options: Options) -> list[Action]:
         )
         sync_status = "unchanged" if synced == current else "overwrite"
         actions = [
-            Action("harness.toml", sync_status, synced) if action.path == "harness.toml" else action
+            Action(TARGET_CONFIG, sync_status, synced) if action.path == TARGET_CONFIG else action
             for action in actions
         ]
-    return actions
+    return _plan_legacy_migration(source, target, actions, options, selection)
 
 
 def _atomic_write(path: Path, data: bytes) -> None:
@@ -900,10 +1092,82 @@ def _atomic_write(path: Path, data: bytes) -> None:
         raise
 
 
+def _validate_target_rel(target: Path, resolved_target: Path, relative: str) -> Path:
+    if "\\" in relative or relative.startswith("/"):
+        raise InitError(f"`{relative}` is not a valid relative POSIX path")
+    parts = relative.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise InitError(f"`{relative}` contains an unsafe path segment")
+    if _has_symlink_component(target, relative):
+        raise InitError(f"`{relative}` is a symlink; refusing to modify")
+    path = target / relative
+    if not _is_within(path.resolve(), resolved_target):
+        raise InitError(f"`{relative}` resolves outside the target; refusing to modify")
+    return path
+
+
+def _is_allowed_legacy_remove(relative: str) -> bool:
+    if relative in {
+        "harness.toml",
+        config.SOURCE_LAYOUT.core_rel.as_posix(),
+        config.SOURCE_LAYOUT.baseline_rel.as_posix(),
+        config.SOURCE_LAYOUT.catalog_rel.as_posix(),
+    }:
+        return True
+    parts = relative.split("/")
+    if (
+        len(parts) == 3
+        and parts[0] == "scripts"
+        and parts[1] == "harness"
+        and parts[2].endswith(".py")
+    ):
+        return True
+    return (
+        len(parts) >= 4
+        and parts[0] == "harness"
+        and parts[1] == "packs"
+        and parts[2] in config.SUPPORTED_PACKS
+    )
+
+
+def _legacy_dir_candidates() -> list[str]:
+    dirs = ["scripts/harness", "scripts"]
+    pack_dirs: list[str] = []
+    for pack_name in sorted(config.SUPPORTED_PACKS):
+        base = f"harness/packs/{pack_name}"
+        pack_dirs.extend((f"{base}/rules", f"{base}/scripts", base))
+    return [*dirs, *pack_dirs, "harness/packs", "harness"]
+
+
 def apply(target: Path, actions: Sequence[Action]) -> None:
+    resolved_target = target.resolve()
     for action in actions:
         if action.status in WRITE_STATUSES:
-            _atomic_write(target / action.path, action.data)
+            dest = _validate_target_rel(target, resolved_target, action.path)
+            _atomic_write(dest, action.data)
+    removed_any = False
+    for action in actions:
+        if action.status != "remove":
+            continue
+        if not _is_allowed_legacy_remove(action.path):
+            raise InitError(f"refusing to remove non-allowlisted path `{action.path}`")
+        dest = _validate_target_rel(target, resolved_target, action.path)
+        if action.path == "harness.toml" and not (target / TARGET_CONFIG).is_file():
+            raise InitError(
+                f"refusing to remove `harness.toml` before `{TARGET_CONFIG}` exists on disk"
+            )
+        if dest.is_file():
+            dest.unlink()
+            removed_any = True
+    if removed_any:
+        for rel_dir in _legacy_dir_candidates():
+            if _has_symlink_component(target, rel_dir):
+                continue
+            dir_path = target / rel_dir
+            if not _is_within(dir_path.resolve(), resolved_target):
+                continue
+            with contextlib.suppress(FileNotFoundError, OSError):
+                os.rmdir(dir_path)
 
 
 def pack_warnings(
@@ -914,14 +1178,22 @@ def pack_warnings(
     profile: int | None = None,
     skills: Sequence[str] = (),
 ) -> list[str]:
-    """A kept harness.toml is never edited, so say which requested settings it does not enable."""
-    kept = any(a.path == "harness.toml" and a.status == "kept" for a in actions)
-    if not kept or (not packs and profile is None and not skills):
+    """A kept or migrated config.toml is never edited, so say which requested settings it lacks."""
+    cfg_action = next(
+        (a for a in actions if a.path == TARGET_CONFIG and a.status in ("kept", "migrate")),
+        None,
+    )
+    if cfg_action is None or (not packs and profile is None and not skills):
         return []
     try:
-        data = tomllib.loads((target / "harness.toml").read_text(encoding="utf-8-sig"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        return [f"WARNING: the existing harness.toml could not be read ({exc})"]
+        raw_text = (
+            cfg_action.data.decode("utf-8-sig")
+            if cfg_action.status == "migrate"
+            else (target / TARGET_CONFIG).read_text(encoding="utf-8-sig")
+        )
+        data = tomllib.loads(raw_text)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        return [f"WARNING: the existing {TARGET_CONFIG} could not be read ({exc})"]
     warnings: list[str] = []
     if packs:
         table = data.get("packs")
@@ -933,7 +1205,7 @@ def pack_warnings(
         missing = [pack for pack in packs if pack not in enabled]
         if missing:
             warnings.append(
-                "WARNING: harness.toml was kept (project-owned); add "
+                f"WARNING: {TARGET_CONFIG} was kept (project-owned); add "
                 f"{', '.join(json.dumps(p) for p in missing)} to [packs].enabled to activate "
                 "the gates"
             )
@@ -944,7 +1216,7 @@ def pack_warnings(
         )
         if raw_profile != profile:
             warnings.append(
-                "WARNING: harness.toml was kept (project-owned); set "
+                f"WARNING: {TARGET_CONFIG} was kept (project-owned); set "
                 f"profile = {profile} under [project] (or re-run with --sync-config)"
             )
     if skills:
@@ -959,7 +1231,7 @@ def pack_warnings(
         missing_skills = [skill for skill in skills if skill not in enabled_skills]
         if missing_skills:
             warnings.append(
-                "WARNING: harness.toml was kept (project-owned); add "
+                f"WARNING: {TARGET_CONFIG} was kept (project-owned); add "
                 f"{', '.join(json.dumps(s) for s in missing_skills)} to [skills].enabled "
                 "(or re-run with --sync-config)"
             )
@@ -987,7 +1259,7 @@ def render_report(target: Path, actions: Sequence[Action], options: Options) -> 
 
 
 NEXT_STEPS = (
-    "Next steps: run `python scripts/harness/verify.py` in the target, review "
+    "Next steps: run `python .harness/runtime/verify.py` in the target, review "
     "`.github/workflows/harness-verify.yml`, fill `.agents/rules/{product,tech,structure}.md` "
     "with the `harness-setup` skill and review `git diff --stat` before committing."
 )

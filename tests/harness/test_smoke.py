@@ -83,6 +83,14 @@ def test_no_distribution_artifact_survived_the_consolidation() -> None:
     assert [name for name in REMOVED_MODULES if (RUNTIME / name).exists()] == []
 
 
+def test_canonical_source_keeps_source_layout() -> None:
+    assert config.detect_layout(ROOT) == config.SOURCE_LAYOUT
+    assert (ROOT / "scripts" / "harness" / "init.py").is_file()
+    assert (ROOT / "scripts" / "harness" / "catalog.py").is_file()
+    assert (ROOT / "harness" / "core.toml").is_file()
+    assert (ROOT / "harness.toml").is_file()
+
+
 def test_no_runtime_code_imports_sync_adapters() -> None:
     sources = [*RUNTIME.glob("*.py"), *ROOT.glob("harness/packs/*/scripts/*.py")]
     sources += [*(PLUGIN / "scripts").glob("*.py")]

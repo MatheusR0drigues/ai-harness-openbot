@@ -96,6 +96,9 @@ _PRIVILEGED_BASENAMES = (
     "mcp_config.json",
 )
 _QUOTED_TEXT_RE = re.compile(r"[\"']([^\"']+)[\"']")
+_PYTHON_VERB_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)(?:\.exe)?$")
+_PYTHON_INLINE_FLAG_RE = re.compile(r"^-[bBdEiIOqsSuvP]*c(.*)$")
+_PYTHON_VALUE_FLAGS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
 _RUNNER_CMD = frozenset({"cmd", "cmd.exe"})
 _WRAPPER_PREFIXES = frozenset(
     {"timeout", "sudo", "env", "xargs", "nohup", "nice", "command", "builtin", "time"}
@@ -260,8 +263,19 @@ _WINDOWS_SYNTAX_VERBS = (
 )
 # Folders whose removal or replacement disables the harness: the repository root, the hook
 # folder, the baseline folder and the runtime folders (see `_protected_parent`).
-_PRIVILEGED_PARENTS = (".", ".agents", "harness")
-_PROTECTED_PARENTS = ("scripts", "scripts/harness")
+_PRIVILEGED_PARENTS = (
+    ".",
+    ".agents",
+    ".claude",
+    ".claude/rules",
+    ".claude/rules/core",
+    ".claude/rules/packs",
+    ".harness",
+    ".harness/packs",
+    "harness",
+)
+_PROTECTED_PARENTS = (".harness", ".harness/runtime", "scripts", "scripts/harness")
+_RUNTIME_PREFIXES = ("scripts/harness/", ".harness/runtime/")
 # curl short options are case-sensitive (-F form vs -f fail, -T upload vs -t telnet, -d data vs
 # -D dump-header), so they are compared exactly; long options are compared case-insensitively.
 _CURL_UPLOAD_SHORT_FLAGS = frozenset({"-d", "-F", "-T"})
@@ -1393,14 +1407,18 @@ def _shell_sensitive_target(seg: _Segment, cwd: str) -> str | None:
             continue
         if verb == "git" and tok.startswith("--message="):
             continue
-        if verb in ("python", "python3", "py") and tok == "-c":
-            if index + 1 < len(candidates):
-                code = candidates[index + 1]
+        if _is_python_verb(verb):
+            inline_match = _PYTHON_INLINE_FLAG_RE.fullmatch(tok)
+            if inline_match is not None:
+                code = inline_match.group(1) or (
+                    candidates[index + 1] if index + 1 < len(candidates) else ""
+                )
                 for part in re.findall(r"[\"']([^\"']+)[\"']", code):
                     if _is_sensitive_name(part) and part.lower().startswith(".env"):
                         return part
-            skip_next = True
-            continue
+                if not inline_match.group(1):
+                    skip_next = True
+                continue
         if verb in ("curl", "curl.exe") and "@" in tok and _is_sensitive_name(tok.split("@", 1)[1]):
             return tok.split("@", 1)[1]
         if tok.startswith("-") and "," not in tok:
@@ -1839,7 +1857,7 @@ def exfil_url(event: Event) -> str | None:
 
 
 def _is_privileged_target(raw_path: str, cwd: str, root: Path) -> str | None:
-    """Return 'hook' | 'MCP' | 'core' | 'baseline' | 'global' if privileged, else None."""
+    """Return 'hook' | 'MCP' | 'core' | 'baseline' | 'packs' | 'rules' | 'global', else None."""
     cleaned = raw_path.strip().strip("\"'")
     if not cleaned:
         return None
@@ -1873,10 +1891,29 @@ def _is_privileged_target(raw_path: str, cwd: str, root: Path) -> str | None:
         return "hook"
     if fnmatch.fnmatch(lower, ".kiro/hooks/*.json"):
         return "hook"
-    if lower == "harness/core.toml" or lower.endswith("/harness/core.toml"):
+    if lower in ("harness/core.toml", ".harness/core.toml") or lower.endswith(
+        ("/harness/core.toml", "/.harness/core.toml")
+    ):
         return "core"
-    if lower == "harness/baseline.json" or lower.endswith("/harness/baseline.json"):
+    if lower in ("harness/baseline.json", ".harness/baseline.json") or lower.endswith(
+        ("/harness/baseline.json", "/.harness/baseline.json")
+    ):
         return "baseline"
+    if (
+        lower == ".harness/packs"
+        or lower.startswith(".harness/packs/")
+        or "/.harness/packs/" in lower
+        or lower.endswith("/.harness/packs")
+    ):
+        return "packs"
+    if (
+        lower in (".claude/rules/core", ".claude/rules/packs")
+        or lower.startswith((".claude/rules/core/", ".claude/rules/packs/"))
+        or "/.claude/rules/core/" in lower
+        or "/.claude/rules/packs/" in lower
+        or lower.endswith(("/.claude/rules/core", "/.claude/rules/packs"))
+    ):
+        return "rules"
     name = lower.rsplit("/", 1)[-1]
     if name.endswith(".json") and "mcp" in name:  # .mcp.json, mcp_config.json, settings/mcp.json
         return "MCP"
@@ -1896,7 +1933,7 @@ def _quoted_subtokens(text: str) -> tuple[str, ...]:
 
 
 def privileged_config(event: Event, root: Path = REPO_ROOT) -> str | None:
-    """Guard 3: keep hooks, harness/core.toml, MCP configs and ~/.gemini/config/ human-owned."""
+    """Guard 3: keep hooks, core.toml, baseline.json, packs, kit rules, MCP & global human-owned."""
     if event.kind == "write":
         for path in event.paths:
             category = _is_privileged_target(path, event.cwd, root)
@@ -1904,8 +1941,10 @@ def privileged_config(event: Event, root: Path = REPO_ROOT) -> str | None:
                 label = {
                     "hook": "hook configuration",
                     "MCP": "MCP server configuration",
-                    "core": "harness baseline (`harness/core.toml`)",
-                    "baseline": "harness tamper baseline (`harness/baseline.json`)",
+                    "core": "harness baseline (`core.toml`)",
+                    "baseline": "harness tamper baseline (`baseline.json`)",
+                    "packs": "harness pack manifest/scripts (`.harness/packs/`)",
+                    "rules": "kit-owned rules (`.claude/rules/{core,packs}/`)",
                     "global": "global OpenBot configuration (`~/.gemini/config/`)",
                 }[category]
                 return (
@@ -1981,21 +2020,11 @@ def _privileged_shell_reason(
                     for t in git_rest
                     if not t.startswith("-")
                 )
-        if verb in ("python", "python3", "py"):
-            c_idx = next(
-                (i for i, a in enumerate(args) if a == "-c" or a.startswith("-c")),
-                None,
-            )
-            if c_idx is not None:
-                inline_tok = args[c_idx]
-                has_inline_code = len(inline_tok) > 2 or c_idx + 1 < len(args)
-                code_str = (
-                    inline_tok[2:]
-                    if len(inline_tok) > 2
-                    else (args[c_idx + 1] if c_idx + 1 < len(args) else "")
-                )
-                extra_args = args[c_idx + (1 if len(inline_tok) > 2 else 2) :]
-                inline_targets = _inline_code_targets(verb, ("-c", code_str))
+        if _is_python_verb(verb):
+            parsed_inline = _parse_inline_python(verb, args)
+            if parsed_inline is not None:
+                has_inline_code, code_str, extra_args = parsed_inline
+                inline_targets = _inline_code_targets(verb, args)
                 if (
                     has_inline_code
                     and not seg.redirections
@@ -2064,6 +2093,13 @@ def _privileged_shell_reason(
             f"removing, moving or overwriting `{folder}` would take hook, MCP or baseline "
             "configuration with it; the human decides (see `docs/adr/`)."
         )
+    for tok in _inline_code_targets(verb, args):
+        target = _lexical_abs(tok, cwd, root)
+        if any(_covers(target, prot) for prot in protected):
+            return (
+                f"removing, moving or overwriting `{tok}` would take hook, MCP or baseline "
+                "configuration with it; the human decides (see `docs/adr/`)."
+            )
     return None
 
 
@@ -2241,7 +2277,7 @@ def _git_output_targets(sub: str, rest: Sequence[str], git_cwd: str = "") -> lis
 
 def _json_tool_outfiles(verb: str, args: Sequence[str]) -> tuple[str, ...] | None:
     """Return `python -m json.tool` output file targets, or None for other commands."""
-    if verb not in ("python", "python3", "py") or list(args[:2]) != ["-m", "json.tool"]:
+    if not _is_python_verb(verb) or list(args[:2]) != ["-m", "json.tool"]:
         return None
     positional: list[str] = []
     idx = 2
@@ -2465,17 +2501,83 @@ def _guarded_files_under(root: Path, folders: Sequence[str]) -> tuple[str, ...]:
             f"{base}/.agents/{name}"
             for name in ("hooks.json", ".mcp.json", "mcp.json", "mcp_config.json")
         )
+    if f"{base}/.claude" in folders:
+        candidates.extend(
+            f"{base}/.claude/{name}" for name in ("settings.json", "settings.local.json")
+        )
+    if f"{base}/.claude/rules/core" in folders:
+        candidates.extend(
+            f"{base}/.claude/rules/core/{name}"
+            for name in ("security.md", "ai-security.md", "behavior.md", "testing.md")
+        )
+    if f"{base}/.claude/rules/packs" in folders:
+        candidates.append(f"{base}/.claude/rules/packs/rule.md")
+        pack_rules_dir = root / ".claude" / "rules" / "packs"
+        if pack_rules_dir.is_dir() and not pack_rules_dir.is_symlink():
+            for entry in sorted(pack_rules_dir.iterdir()):
+                if entry.is_file() and not entry.is_symlink():
+                    candidates.append(f"{base}/.claude/rules/packs/{_norm_case(entry.name)}")
     if f"{base}/harness" in folders:
         candidates.extend(f"{base}/harness/{name}" for name in ("core.toml", "baseline.json"))
+    if f"{base}/.harness" in folders:
+        candidates.extend(f"{base}/.harness/{name}" for name in ("core.toml", "baseline.json"))
+    if f"{base}/.harness/packs" in folders:
+        candidates.append(f"{base}/.harness/packs/pack.toml")
+        packs_dir = root / ".harness" / "packs"
+        if packs_dir.is_dir() and not packs_dir.is_symlink():
+            for dirpath, dirnames, filenames in os.walk(packs_dir, followlinks=False):
+                dirnames[:] = sorted(d for d in dirnames if not (Path(dirpath) / d).is_symlink())
+                rel_dir = Path(dirpath).relative_to(root).as_posix()
+                for fname in sorted(filenames):
+                    candidates.append(f"{base}/{_norm_case(rel_dir)}/{_norm_case(fname)}")
     if f"{base}/scripts/harness" in folders:
-        candidates.extend(f"{base}/{_norm_case(m)}" for m in cli.PROTECTED_MODULES)
+        candidates.extend(
+            f"{base}/scripts/harness/{_norm_case(Path(m).name)}" for m in cli.PROTECTED_MODULES
+        )
+    if f"{base}/.harness/runtime" in folders:
+        candidates.extend(
+            f"{base}/.harness/runtime/{_norm_case(Path(m).name)}" for m in cli.PROTECTED_MODULES
+        )
     return tuple(candidates)
+
+
+def _filter_hits_protected(
+    target: str,
+    filters: Sequence[str],
+    filter_basenames: set[str],
+    base: str,
+) -> bool:
+    if not filters:
+        return True
+    norm_patterns = [
+        p.strip("\"'").replace("\\", "/").rsplit("/", 1)[-1].lower() for p in filters if p
+    ]
+    if any(fnmatch.fnmatchcase(g.lower(), p) for p in norm_patterns for g in filter_basenames):
+        return True
+    dotdir_base = f"{base}/.harness"
+    if (target == dotdir_base or target.startswith(dotdir_base + "/")) and any(
+        p != "config.toml" for p in norm_patterns
+    ):
+        return True
+    claude_kit_roots = (
+        f"{base}/.claude",
+        f"{base}/.claude/rules",
+        f"{base}/.claude/rules/core",
+        f"{base}/.claude/rules/packs",
+    )
+    return target in claude_kit_roots and any(
+        p.endswith(".md")
+        or fnmatch.fnmatchcase("rule.md", p)
+        or fnmatch.fnmatchcase("security.md", p)
+        for p in norm_patterns
+    )
 
 
 def _protected_parent(
     verb: str, args: Sequence[str], cwd: str, root: Path, folders: Sequence[str]
 ) -> str | None:
     """A removed, moved or overwritten folder that holds privileged or protected files."""
+    base = _norm_case(root.resolve().as_posix()).rstrip("/")
     guarded = _guarded_basenames()
     guarded_abs = _guarded_files_under(root, folders)
     home_cfg = _norm_case((Path.home() / ".gemini" / "config").resolve().as_posix())
@@ -2486,18 +2588,21 @@ def _protected_parent(
         removed, sources, destinations = starts, [], []
     else:
         removed, sources, destinations, filters = _removal_and_destinations(verb, args)
-    if filters and not any(
-        fnmatch.fnmatchcase(g.lower(), p.lower())
-        for p in filters
-        for g in (*guarded, "x_mcp_x.json")
-    ):
-        return None
+    filter_basenames = {
+        *guarded,
+        "x_mcp_x.json",
+        *(g.rsplit("/", 1)[-1] for g in guarded_abs),
+    }
     for tok in removed:
         target = _lexical_abs(tok, cwd, root)
-        if any(_covers(target, folder) for folder in folders):
+        if any(_covers(target, folder) for folder in folders) and _filter_hits_protected(
+            target, filters, filter_basenames, base
+        ):
             return tok
         if _has_glob(target):
-            if any(fnmatch.fnmatchcase(g, target) for g in guarded_abs):
+            if any(fnmatch.fnmatchcase(g, target) for g in guarded_abs) and _filter_hits_protected(
+                target, filters, filter_basenames, base
+            ):
                 return tok
             if home_cfg in folders and target.startswith(home_cfg + "/"):
                 return tok
@@ -2541,14 +2646,46 @@ def _find_privileged_pattern(args: Sequence[str]) -> str | None:
     return None
 
 
+def _is_python_verb(verb: str) -> bool:
+    """True for `python`, `python3`, `python3.11`, `py` and their `.exe` variants."""
+    return bool(_PYTHON_VERB_RE.fullmatch(verb))
+
+
+def _parse_inline_python(
+    verb: str, args: Sequence[str]
+) -> tuple[bool, str, tuple[str, ...]] | None:
+    """Return `(has_code, code, extra_args)` for `python [-flags] -c ...`, else None."""
+    if not _is_python_verb(verb):
+        return None
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        if tok in ("--", "-", "-m") or not tok.startswith("-"):
+            return None
+        match = _PYTHON_INLINE_FLAG_RE.fullmatch(tok)
+        if match is not None:
+            attached = match.group(1)
+            if attached:
+                return True, attached, tuple(args[idx + 1 :])
+            if idx + 1 < len(args):
+                return True, args[idx + 1], tuple(args[idx + 2 :])
+            return False, "", ()
+        if tok in _PYTHON_VALUE_FLAGS:
+            idx += 2
+            continue
+        idx += 1
+    return None
+
+
 def _inline_code_targets(verb: str, args: Sequence[str]) -> tuple[str, ...]:
-    """Quoted paths inside `python -c` code that mutates files (`os.remove('x')`, ...)."""
-    if verb not in ("python", "python3", "py") or "-c" not in args:
+    """Quoted paths and positional args passed to mutating `python -c` invocations."""
+    parsed = _parse_inline_python(verb, args)
+    if parsed is None:
         return ()
-    code = " ".join(args)
-    if not _INLINE_SHELL_MUTATION_RE.search(code):
+    has_code, code, extra_args = parsed
+    if not has_code or not _INLINE_SHELL_MUTATION_RE.search(code):
         return ()
-    return tuple(_QUOTED_TEXT_RE.findall(code))
+    return (*_QUOTED_TEXT_RE.findall(code), *extra_args)
 
 
 def _resolved_str(path: str, cwd: str, root: Path) -> str:
@@ -2563,13 +2700,14 @@ def _is_protected_script_rel(rel: str | None) -> bool:
     if not rel:
         return False
     norm = _norm_case(rel)
-    return norm in cli.NORMALIZED_PROTECTED or norm.startswith("scripts/harness/")
+    return norm in cli.NORMALIZED_PROTECTED or norm.startswith(_RUNTIME_PREFIXES)
 
 
 def _is_nested_harness_subpackage(rel: str) -> bool:
     norm = _norm_case(rel)
-    prefix = "scripts/harness/"
-    return norm.startswith(prefix) and "/" in norm[len(prefix) :]
+    return any(
+        norm.startswith(prefix) and "/" in norm[len(prefix) :] for prefix in _RUNTIME_PREFIXES
+    )
 
 
 def _sed_is_in_place(args: Sequence[str]) -> bool:
@@ -2590,15 +2728,24 @@ def _touches_protected_module(seg: _Segment, cwd: str, root: Path) -> str | None
             return rel
     if not verb:
         return None
-    inline = " ".join(args)
-    if (
-        verb in ("python", "python3", "py")
-        and "-c" in args
-        and _INLINE_SHELL_MUTATION_RE.search(inline)
-    ):
-        for mod in (*cli.PROTECTED_MODULES, "scripts/harness/check_tamper.py"):
-            if Path(mod).name in inline or mod in inline:
-                return mod
+    parsed_inline = _parse_inline_python(verb, args)
+    if parsed_inline is not None:
+        has_code, code_str, extra_args = parsed_inline
+        inline = " ".join((code_str, *extra_args)) if extra_args else code_str
+        if has_code and _INLINE_SHELL_MUTATION_RE.search(code_str):
+            for mod in (*cli.PROTECTED_MODULES, "scripts/harness/check_tamper.py"):
+                if Path(mod).name in inline or mod in inline:
+                    return mod
+            inline_norm = _norm_case(inline.replace("\\", "/"))
+            for prefix in _RUNTIME_PREFIXES:
+                marker = prefix.rstrip("/")
+                if marker in inline_norm:
+                    return marker
+            folders = _protected_folders(root)
+            for tok in _inline_code_targets(verb, args):
+                target = _lexical_abs(tok, cwd, root)
+                if any(_covers(target, folder) for folder in folders):
+                    return tok
     json_outs = _json_tool_outfiles(verb, args)
     if json_outs is not None:
         for out in json_outs:
@@ -2630,11 +2777,12 @@ def _touches_protected_module(seg: _Segment, cwd: str, root: Path) -> str | None
         if tok.startswith("-"):
             continue
         cleaned = tok.strip("\"'")
-        normalized = cleaned.replace("\\", "/")
-        if "scripts/harness" in _norm_case(normalized) or "scripts/harness" in _norm_case(
-            _resolved_str(cleaned, target_cwd, root).replace("\\", "/")
-        ):
-            return cleaned
+        normalized = _norm_case(cleaned.replace("\\", "/"))
+        resolved_norm = _norm_case(_resolved_str(cleaned, target_cwd, root).replace("\\", "/"))
+        for prefix in _RUNTIME_PREFIXES:
+            marker = prefix.rstrip("/")
+            if marker in normalized or marker in resolved_norm:
+                return cleaned
         rel = repo_relative(_resolve_under(cleaned, target_cwd), cwd, root)
         if _is_protected_script_rel(rel):
             return rel
@@ -3070,20 +3218,32 @@ def harness_integrity(
     state_dir: Path = cli.STATE_DIR,
     now: float | None = None,
 ) -> str | None:
-    """Guard 9: validate syntax on full writes, protect cli.py, and journal incremental edits."""
+    """Guard 9: validate syntax on full writes, protect cli.py and .harness/runtime/, snapshot."""
     if event.kind == "write":
         cli_rel = _norm_case("scripts/harness/cli.py")
+        dotdir_runtime_prefix = _norm_case(".harness/runtime/")
         resolved_inputs = [_resolved_str(p, event.cwd, root) for p in event.paths]
         for raw, resolved in zip(event.paths, resolved_inputs, strict=True):
             rel = repo_relative(resolved, event.cwd, root)
             if not rel or not _is_protected_script_rel(rel):
                 continue
+            norm_rel = _norm_case(rel)
             if _is_nested_harness_subpackage(rel):
+                runtime_dir = (
+                    ".harness/runtime"
+                    if norm_rel.startswith(dotdir_runtime_prefix)
+                    else "scripts/harness"
+                )
                 return (
-                    f"refusing write to `{raw}` inside protected `scripts/harness/` because "
+                    f"refusing write to `{raw}` inside protected `{runtime_dir}/` because "
                     "nested subpackages can shadow harness modules."
                 )
-            if _norm_case(rel) == cli_rel:
+            if norm_rel.startswith(dotdir_runtime_prefix):
+                return (
+                    f"modifying kit-owned runtime `{raw}` (`{rel}`) requires the human "
+                    "(see `docs/adr/`)."
+                )
+            if norm_rel == cli_rel:
                 return (
                     f"edits to `{raw}` (`scripts/harness/cli.py`) require the human because "
                     "cli.py owns harness fail-closed recovery."

@@ -13,7 +13,7 @@ rules = ["rules/python.md"]
 
 [[gates]]
 name = "py-format"
-command = ["uv", "run", "ruff", "format", "--check", "."]
+command = ["uv", "run", "ruff", "format", "--check", "--exclude", ".harness", "."]
 hint = "Execute `uv run ruff format .` e revise o diff antes de seguir."
 group = "stack"
 fast = true
@@ -22,7 +22,7 @@ requires_glob = "**/*.py"
 
 [[gates]]
 name = "py-lint"
-command = ["uv", "run", "ruff", "check", "."]
+command = ["uv", "run", "ruff", "check", "--exclude", ".harness", "."]
 hint = "Execute `uv run ruff check --fix .` e corrija o restante em arquivo:linha, sem `noqa` sem justificativa."
 group = "stack"
 fast = true

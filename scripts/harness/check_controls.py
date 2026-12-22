@@ -44,7 +44,24 @@ HINT = (
 )
 
 
-def check(cfg: HarnessConfig, guard_names: Sequence[str]) -> list[str]:
+def _hint(layout: config.Layout) -> str:
+    if layout == config.SOURCE_LAYOUT:
+        return HINT
+    return (
+        "Restore the control, or justify its removal: an intentional change to a gate, a guard "
+        "or a hook needs an ADR in docs/adr/ and the matching update of `[controls]` in "
+        f"{layout.core_rel.as_posix()}, in the same change set. Never edit this sensor to make "
+        "it pass."
+    )
+
+
+def check(
+    cfg: HarnessConfig,
+    guard_names: Sequence[str],
+    *,
+    layout: config.Layout | None = None,
+) -> list[str]:
+    active_layout = config.detect_layout(REPO_ROOT) if layout is None else layout
     problems: list[str] = []
     gates = {gate.name: gate for gate in cfg.gates}
     for name in cfg.controls.required_gates:
@@ -52,7 +69,8 @@ def check(cfg: HarnessConfig, guard_names: Sequence[str]) -> list[str]:
         if gate is None:
             problems.append(
                 f"gate `{name}` is required by [controls] but is not declared in "
-                "harness/core.toml or harness.toml; restore it or record its removal in docs/adr/"
+                f"{active_layout.core_rel.as_posix()} or {active_layout.config_rel.as_posix()}; "
+                "restore it or record its removal in docs/adr/"
             )
             continue
         # Core-required gates stay in core; a gate a project requires itself may be a stack gate.
@@ -146,16 +164,26 @@ def main(
     config_path: Path | None = None,
 ) -> int:
     _ = list(sys.argv[1:] if argv is None else argv)
-    target = config.CONFIG_PATH if config_path is None else config_path
+    target = config.resolve_config_path(root, config_path)
+    active_layout = (
+        config.DOTDIR_LAYOUT
+        if (target.parent.name == ".harness" and target.name == "config.toml")
+        else config.detect_layout(root)
+    )
     try:
         cfg = config.load(target)
     except ConfigError as exc:
         print(f"HARNESS CONFIG INVALID: {exc}")
         return 1
     if not (cfg.controls.required_gates or cfg.controls.required_guards):
-        print("WARNING: no controls baseline configured (see [controls] in harness/core.toml)")
+        print(
+            "WARNING: no controls baseline configured "
+            f"(see [controls] in {active_layout.core_rel.as_posix()})"
+        )
         return 0
-    problems = check(cfg, [guard.__name__ for guard in (*guards.ALL, *guards.CONFIRM)])
+    problems = check(
+        cfg, [guard.__name__ for guard in (*guards.ALL, *guards.CONFIRM)], layout=active_layout
+    )
     if check_tamper.should_enforce_in_repo(root):
         problems.extend(check_tamper.verify(root))
     if problems:
@@ -163,7 +191,7 @@ def main(
         for problem in problems:
             print(f"  {problem}")
         print("--- fix hint ---")
-        print(HINT)
+        print(_hint(active_layout))
         return 1
     markers = count_markers(root, cfg.untrusted.exempt_paths)
     gate_count = len(cfg.controls.required_gates)

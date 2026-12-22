@@ -1,7 +1,7 @@
-# harness.toml - configuracao do projeto para o harness OpenBot.
+# .harness/config.toml - configuracao do projeto para o harness OpenBot.
 #
 # Edite este arquivo (ou use a skill `harness-setup`) para configurar packs e gates do projeto.
-# Os controles e gates obrigatorios de base vivem em harness/core.toml (nunca enfraqueca o baseline).
+# Os controles e gates obrigatorios de base vivem em .harness/core.toml (nunca enfraqueca o baseline).
 
 [project]
 name = "projeto-sem-nome"

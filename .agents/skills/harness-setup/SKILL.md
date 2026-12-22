@@ -5,7 +5,7 @@ description: "Diagnostica o porte do repositório (Perfis 1, 2 e 3), instala o h
 
 # Configuração do Harness e Arquitetura de Contexto (`harness-setup`)
 
-O código do harness permanece genérico; o projeto é especializado editando dados (`AGENTS.md`, `harness.toml`, `.agents/rules/` e, quando aplicável, `docs/context/`). Entreviste o humano quando houver ambiguidade; nunca adivinhe propósito, stack ou fronteiras de domínio.
+O código do harness permanece genérico; o projeto é especializado editando dados (`AGENTS.md`, `.harness/config.toml`, `.agents/rules/` e, quando aplicável, `docs/context/`). Entreviste o humano quando houver ambiguidade; nunca adivinhe propósito, stack ou fronteiras de domínio.
 
 ## Modelo Único Standalone (Core Bundle + Packs)
 
@@ -72,8 +72,8 @@ Nem todo repositório precisa da mesma burocracia. Avalie **4 sinais objetivos**
    python /data/OpenBot/Shared/ai-harness-openbot/scripts/harness/cli.py init --target <repo> --profile <1|2|3> --packs <lista> --skills <lista> --dry-run
    ```
 
-   `<lista>` em `--packs` é separada por vírgulas entre os `15` packs disponíveis (por exemplo `python,web-bff`); omita `--packs` e `--skills` se nenhum item adicional se aplicar (o Core Bundle standalone de `4` regras, `5` agentes e `6` skills é projetado mesmo sem packs). Em repositórios existentes com `harness.toml`, omitir `--profile`, `--packs` ou `--skills` preserva o arquivo existente; use `--sync-config` apenas quando quiser atualizar `harness.toml` mantendo comentários. Mostre ao humano o plano de arquivos que serão gravados. Quando o Sinal de harness próprio está presente, execute o roteiro de [adocao.md](resources/adocao.md) antes do `init` sem `--dry-run`, nas fases Inventário, Decisões, Aplicação e Verificação.
-3. **Instalar o kit local standalone.** Com aprovação, execute o mesmo comando sem `--dry-run` para projetar runtime, Core Bundle (`4` regras, `5` subagentes core, `6` skills de workflow), skills do perfil e os itens dos packs e `--skills` habilitados (com resolução transitiva de `requires_skills`). Use `--force` apenas com autorização explícita do humano para atualizar arquivos `kit-owned`.
+   `<lista>` em `--packs` é separada por vírgulas entre os `15` packs disponíveis (por exemplo `python,web-bff`); omita `--packs` e `--skills` se nenhum item adicional se aplicar (o Core Bundle standalone de `4` regras, `5` agentes e `6` skills é projetado mesmo sem packs). Em repositórios existentes com `.harness/config.toml` (ou `harness.toml` legado, migrado automaticamente para `.harness/config.toml`), omitir `--profile`, `--packs` ou `--skills` preserva o arquivo existente; use `--sync-config` apenas quando quiser atualizar `.harness/config.toml` mantendo comentários. Mostre ao humano o plano de arquivos que serão gravados. Quando o Sinal de harness próprio está presente, execute o roteiro de [adocao.md](resources/adocao.md) antes do `init` sem `--dry-run`, nas fases Inventário, Decisões, Aplicação e Verificação.
+3. **Instalar o kit local standalone.** Com aprovação, execute o mesmo comando sem `--dry-run` para projetar `.harness/` (runtime sem `init.py`/`catalog.py`, `.harness/core.toml`, `.harness/baseline.json`, `.harness/catalog.toml` e `.harness/packs/<pack>/` sem `rules/`), Core Bundle (`4` regras, `5` subagentes core, `6` skills de workflow), skills do perfil e os itens dos packs e `--skills` habilitados (com resolução transitiva de `requires_skills`). Use `--force` apenas com autorização explícita do humano para atualizar arquivos `kit-owned`.
 4. **Preencher a Camada Quente (`Core Memory`) proporcional ao Perfil.**
    - Substitua todo "A definir" em `.agents/rules/product.md`, `.agents/rules/tech.md` e `.agents/rules/structure.md` respeitando o teto enxuto (`<= 80` linhas cada).
    - No **Perfil 1**, mantenha `product.md` em 1 parágrafo e não adicione detalhes redundantes.
@@ -86,16 +86,16 @@ Nem todo repositório precisa da mesma burocracia. Avalie **4 sinais objetivos**
    - Isole qualquer schema, ontologia ou contrato consumido em produção por outros sistemas em `contracts/` ou `schemas/` na raiz do projeto.
 7. **Migrar contexto legado (quando aplicável).** Se o repositório já possuir pastas ad-hoc (`memory/`, `context/`, `knowledge/` ou pastas de outros agentes), aplique a **Tabela de Mapeamento para Migração** de [context-templates.md](resources/context-templates.md) e remova duplicatas obsoletas após confirmar com o humano.
 8. **Avaliar subagente especialista local (Perfil 3).** Em plataformas ou domínios ricos que dependam de MCP, ontologia interna ou regras profundas de stack, avalie com o humano criar `.agents/agents/<dominio>-architect.md` seguindo a skill [create-specialist](../create-specialist/SKILL.md).
-9. **Configurar `harness.toml`, revisar o workflow de CI e registrar ADR.**
-   - Ajuste `[project].name`, `[packs].enabled`, `[secrets].extra_patterns` (sem valores reais) e gates da stack em `harness.toml` (lista `argv`, `fast = true` apenas nos rápidos), sem enfraquecer `harness/core.toml`.
+9. **Configurar `.harness/config.toml`, revisar o workflow de CI e registrar ADR.**
+   - Ajuste `[project].name`, `[packs].enabled`, `[secrets].extra_patterns` (sem valores reais) e gates da stack em `.harness/config.toml` (lista `argv`, `fast = true` apenas nos rápidos), sem enfraquecer `.harness/core.toml`.
    - Revise `.github/workflows/harness-verify.yml`: verifique se o gate de CI está íntegro (sem secrets, Actions fixadas por SHA). Nunca enfraqueça o workflow de CI sem aprovação explícita do humano.
-   - Registre o perfil escolhido, packs ativos e convenções de contexto/contratos em `docs/adr/`.
-10. **Validar nos sensores.** No repositório alvo, execute `python scripts/harness/doctor.py`, `python scripts/harness/check_structure.py` e `python scripts/harness/verify.py`. Todos devem retornar código `0` (incluindo verificação de integridade de ponteiros no `AGENTS.md`); apresente a saída real.
+   - Registre o perfil escolhido, packs ativos e convenções de contexto/contratos em `docs/adr/` (nos Perfis 2 e 3).
+10. **Validar nos sensores.** No repositório alvo, execute `python .harness/runtime/doctor.py`, `python .harness/runtime/check_structure.py` e `python .harness/runtime/verify.py`. Todos devem retornar código `0` (incluindo verificação de integridade de ponteiros no `AGENTS.md`); apresente a saída real.
 
 ## Contrato de Saída
 
 - Perfil selecionado (**Perfil 1**, **Perfil 2** ou **Perfil 3**) com justificativa objetiva pelos 4 critérios.
-- Lista de arquivos gravados pelo `init` (Core Bundle de `4` regras, `5` agentes e `6` skills + packs ativos em `harness.toml`).
+- Lista de arquivos gravados pelo `init` (`.harness/`, Core Bundle de `4` regras, `5` agentes e `6` skills + packs ativos em `.harness/config.toml`).
 - Camada Quente (`AGENTS.md`, `product.md`, `tech.md`, `structure.md`) sem "A definir" e dentro do orçamento de linhas/bytes.
 - Camada Morna (`trigger: glob`) e Camada Fria (`docs/context/` + `contracts/`/`schemas/`) criadas ou migradas quando **Perfil 3**, devidamente indexadas no `AGENTS.md`.
 - ADR registrada em `docs/adr/` e saída real de `doctor.py`, `check_structure.py` e `verify.py` com código `0`.

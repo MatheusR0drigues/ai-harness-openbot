@@ -14,7 +14,16 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import cast
 
-HARNESS_DIR = Path(__file__).resolve().parents[4] / "scripts" / "harness"
+
+def _resolve_harness_dir() -> Path:
+    here = Path(__file__).resolve()
+    dotdir_runtime = here.parents[3] / "runtime"
+    if (dotdir_runtime / "check_secrets.py").is_file():
+        return dotdir_runtime
+    return here.parents[4] / "scripts" / "harness"
+
+
+HARNESS_DIR = _resolve_harness_dir()
 if str(HARNESS_DIR) not in sys.path:
     sys.path.insert(0, str(HARNESS_DIR))
 
@@ -132,16 +141,29 @@ def _iter_sidecars(root: Path, paths: Iterable[Path] | None = None) -> list[Path
     return found
 
 
+def _resolve_config_file(root: Path) -> tuple[Path, str]:
+    dotdir_rel = Path(".harness") / "config.toml"
+    dotdir_cfg = root / dotdir_rel
+    if (
+        (root / ".harness").is_symlink()
+        or dotdir_cfg.is_symlink()
+        or os.path.islink(dotdir_cfg)
+        or dotdir_cfg.is_file()
+    ):
+        return dotdir_cfg, ".harness/config.toml"
+    return root / "harness.toml", "harness.toml"
+
+
 def _read_ecosystem_contracts(root: Path) -> tuple[tuple[str, ...], str | None]:
-    cfg_path = root / "harness.toml"
-    if cfg_path.is_symlink() or os.path.islink(cfg_path):
-        return (), "harness.toml must not be a symlink"
+    cfg_path, label = _resolve_config_file(root)
+    if _has_symlink_component(root, Path(label)):
+        return (), f"{label} must not be a symlink"
     if not cfg_path.is_file():
         return (), None
     try:
         data = tomllib.loads(cfg_path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        return (), f"harness.toml: {exc}"
+        return (), f"{label}: {exc}"
     eco = data.get("ecosystem")
     if not isinstance(eco, dict):
         return (), None

@@ -38,7 +38,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-ROOT_MARKERS = ("harness.toml", ".git")
+ROOT_MARKERS = (".harness/config.toml", "harness.toml", ".git")
+DOTDIR_CONFIG_FILE = ".harness/config.toml"
 CONFIG_FILE = "harness.toml"
 COMMENTS_KEYS = frozenset({"include", "exempt_paths"})
 EXTENSIONS = (".py", ".ipynb")
@@ -159,15 +160,22 @@ def _string_list(value: object, where: str) -> tuple[str, ...]:
     return tuple(cast(list[str], items))
 
 
+def _resolve_config_path(root: Path) -> tuple[Path, str]:
+    dotdir = root / DOTDIR_CONFIG_FILE
+    if dotdir.is_file():
+        return dotdir, DOTDIR_CONFIG_FILE
+    return root / CONFIG_FILE, CONFIG_FILE
+
+
 def load_settings(root: Path) -> Settings:
-    """`[comments]` of root/harness.toml; a missing file or table means the whole repository."""
-    path = root / CONFIG_FILE
+    """`[comments]` of `.harness/config.toml` or `harness.toml`; missing means whole repository."""
+    path, label = _resolve_config_path(root)
     if not path.is_file():
         return Settings()
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise CommentsConfigError(f"{CONFIG_FILE} is not valid TOML: {exc}") from exc
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise CommentsConfigError(f"{label} is not valid TOML: {exc}") from exc
     table = data.get("comments", {})
     if not isinstance(table, dict):
         raise CommentsConfigError("[comments] must be a table")

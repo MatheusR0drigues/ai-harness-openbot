@@ -27,7 +27,7 @@ from pathlib import Path
 
 OK_BANNER = "DEPENDENCY AUDIT OK"
 FAIL_BANNER = "DEPENDENCY AUDIT FAILED"
-ROOT_MARKERS = ("harness.toml", ".git")
+ROOT_MARKERS = (".harness/config.toml", "harness.toml", ".git")
 EXPORT_TIMEOUT = 120
 AUDIT_TIMEOUT = 280
 NETWORK_MARKERS = (

@@ -22,7 +22,7 @@ jobs:
           python-version: "3.12"
 
       - name: Tamper check
-        run: python scripts/harness/check_tamper.py
+        run: python .harness/runtime/check_tamper.py
 
       - name: Harness verify
-        run: python scripts/harness/verify.py
+        run: python .harness/runtime/verify.py

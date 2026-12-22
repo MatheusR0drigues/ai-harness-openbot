@@ -355,6 +355,91 @@ def test_python_pack_determinism_gate_matches_nested_tests() -> None:
     assert gate.fast is True
 
 
+def test_python_pack_ruff_excludes_dotdir() -> None:
+    pack = config.load_pack(config.REPO_ROOT, "python")
+    for gate_name in ("py-format", "py-lint"):
+        gate = next(g for g in pack.gates if g.name == gate_name)
+        assert "--exclude" in gate.command
+        idx = gate.command.index("--exclude")
+        assert gate.command[idx + 1] == ".harness"
+
+
+def test_audit_deps_find_root_supports_dotdir_and_legacy(tmp_path: Path) -> None:
+    dotdir_repo = tmp_path / "dotdir"
+    write(dotdir_repo / ".harness" / "config.toml", '[project]\nname = "demo"\n')
+    dotdir_sub = dotdir_repo / "src" / "pkg"
+    dotdir_sub.mkdir(parents=True)
+
+    legacy_repo = tmp_path / "legacy"
+    write(legacy_repo / "harness.toml", '[project]\nname = "legacy"\n')
+    legacy_sub = legacy_repo / "src"
+    legacy_sub.mkdir(parents=True)
+
+    assert audit_deps.find_root(dotdir_sub) == dotdir_repo.resolve()
+    assert audit_deps.find_root(legacy_sub) == legacy_repo.resolve()
+
+
+def test_determinism_resolves_dotdir_config_and_legacy_fallback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dotdir_repo = tmp_path / "dotdir"
+    write(
+        dotdir_repo / ".harness" / "config.toml",
+        '[project]\nname = "demo"\n\n[determinism]\n'
+        'include = ["api/tests/**/*.py"]\n'
+        'exempt_paths = ["api/tests/exempt/"]\n',
+    )
+    write(dotdir_repo / "api" / "tests" / "test_clean.py", DETERMINISTIC)
+    write(dotdir_repo / "api" / "tests" / "exempt" / "test_skip.py", NON_DETERMINISTIC)
+    write(dotdir_repo / "other" / "test_outside.py", NON_DETERMINISTIC)
+
+    assert check_test_determinism.find_root(dotdir_repo / "api" / "tests") == dotdir_repo.resolve()
+    assert check_test_determinism.main([], dotdir_repo) == 0
+    capsys.readouterr()
+
+    write(dotdir_repo / "api" / "tests" / "test_dirty.py", NON_DETERMINISTIC)
+    assert check_test_determinism.main([], dotdir_repo) == 1
+    assert "api/tests/test_dirty.py" in capsys.readouterr().out
+
+    # Precedence: .harness/config.toml overrides legacy harness.toml when both exist.
+    write(
+        dotdir_repo / "harness.toml",
+        '[project]\nname = "legacy"\n\n[determinism]\ninclude = ["other/**/*.py"]\n',
+    )
+    assert check_test_determinism.main([], dotdir_repo) == 1
+    out = capsys.readouterr().out
+    assert "api/tests/test_dirty.py" in out
+    assert "other/test_outside.py" not in out
+
+
+def test_comments_resolves_dotdir_config_and_legacy_fallback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dotdir_repo = tmp_path / "dotdir"
+    write(
+        dotdir_repo / ".harness" / "config.toml",
+        '[project]\nname = "demo"\n\n[comments]\ninclude = ["src/**"]\n'
+        'exempt_paths = ["src/legacy/"]\n',
+    )
+    write(dotdir_repo / "src" / "clean.py", CLEAN)
+    write(dotdir_repo / "src" / "legacy" / "old.py", DIRTY)
+    write(dotdir_repo / "other" / "outside.py", DIRTY)
+
+    assert verificar_comentarios.find_root(dotdir_repo / "src") == dotdir_repo.resolve()
+    assert verificar_comentarios.main([], dotdir_repo) == 0
+    assert "1 file(s) checked" in capsys.readouterr().out
+
+    write(dotdir_repo / "src" / "dirty.py", DIRTY)
+    assert verificar_comentarios.main([], dotdir_repo) == 1
+    assert "src/dirty.py:" in capsys.readouterr().out
+
+    write(dotdir_repo / ".harness" / "config.toml", "[comments]\ninclude = [\n")
+    assert verificar_comentarios.main([], dotdir_repo) == 2
+    err_out = capsys.readouterr().out
+    assert "HARNESS CONFIG INVALID" in err_out
+    assert ".harness/config.toml" in err_out
+
+
 # verificar_comentarios
 
 DIRTY = '''\

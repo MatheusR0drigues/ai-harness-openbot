@@ -37,7 +37,7 @@ from config import ConfigError, HarnessConfig
 from verify import RunResult
 
 REPO_ROOT = config.REPO_ROOT
-KIT_VERSION = "0.17.0"
+KIT_VERSION = "0.18.0"
 MIN_PYTHON = (3, 11)
 PROBE_TIMEOUT = 10
 HARNESS_TOOLS = frozenset({"ruff", "pyright", "pytest"})
@@ -79,7 +79,20 @@ def check_version() -> Check:
     return Check("kit-version", True, f"ai-harness {KIT_VERSION} (standalone)")
 
 
-def _check_bundle_tree(rules_dir: Path, agents_dir: Path, skills_dir: Path, label: str) -> Check:
+def _layout_for_config(root: Path, target: Path | None = None) -> config.Layout:
+    if target is not None and target.parent.name == ".harness" and target.name == "config.toml":
+        return config.DOTDIR_LAYOUT
+    return config.detect_layout(root)
+
+
+def _check_bundle_tree(
+    rules_dir: Path,
+    agents_dir: Path,
+    skills_dir: Path,
+    label: str,
+    *,
+    cli_rel: str = "scripts/harness/cli.py",
+) -> Check:
     missing: list[str] = []
     for rule in CORE_RULES:
         if not (rules_dir / rule).is_file():
@@ -95,7 +108,7 @@ def _check_bundle_tree(rules_dir: Path, agents_dir: Path, skills_dir: Path, labe
             "core-bundle",
             False,
             f"missing {len(missing)} Core Bundle file(s): {', '.join(missing)}",
-            "Run `python scripts/harness/cli.py init` (or `--force`) to restore the Core Bundle.",
+            f"Run `python {cli_rel} init` (or `--force`) to restore the Core Bundle.",
         )
     return Check(
         "core-bundle",
@@ -107,18 +120,21 @@ def _check_bundle_tree(rules_dir: Path, agents_dir: Path, skills_dir: Path, labe
 def check_core_bundle(root: Path, *, external: bool = False) -> Check:
     if external:
         return Check("core-bundle", True, "external mode (core bundle from harness root)")
+    cli_rel = (config.detect_layout(root).runtime_rel / "cli.py").as_posix()
     if (root / "plugin" / "plugin.json").is_file():
         return _check_bundle_tree(
             root / "plugin" / "rules",
             root / "plugin" / "agents",
             root / "plugin" / "skills",
             "plugin/",
+            cli_rel=cli_rel,
         )
     return _check_bundle_tree(
         root / ".agents" / "rules",
         root / ".agents" / "agents",
         root / ".agents" / "skills",
         ".agents/",
+        cli_rel=cli_rel,
     )
 
 
@@ -135,6 +151,12 @@ def check_python(version: Sequence[int], executable: str) -> Check:
 def load_config(
     target: Path, *, harness_root: Path | None = None
 ) -> tuple[HarnessConfig | None, Check]:
+    is_dotdir_cfg = target.parent.name == ".harness" and target.name == "config.toml"
+    config_root = target.parent.parent if is_dotdir_cfg else target.parent
+    layout = config.DOTDIR_LAYOUT if is_dotdir_cfg else config.detect_layout(config_root)
+    core_rel = layout.core_rel.as_posix()
+    cfg_rel = layout.config_rel.as_posix()
+    runtime_rel = layout.runtime_rel.as_posix()
     try:
         cfg = config.load(target, harness_root=harness_root)
     except ConfigError as exc:
@@ -142,21 +164,21 @@ def load_config(
             "config",
             False,
             str(exc),
-            "Fix harness.toml / harness/core.toml (schema in scripts/harness/config.py).",
+            f"Fix {cfg_rel} / {core_rel} (schema in {runtime_rel}/config.py).",
         )
     packs = ", ".join(cfg.packs) or "none"
-    detail = f"harness/core.toml + harness.toml loaded ({len(cfg.gates)} gate(s), packs: {packs})"
+    detail = f"{core_rel} + {cfg_rel} loaded ({len(cfg.gates)} gate(s), packs: {packs})"
     return cfg, Check("config", True, detail)
 
 
 def check_hooks_file(root: Path) -> Check:
     if not HOOKS_FILE:
         return Check("hooks", True, "hookless OpenBot mode (CI-first)")
+    layout = config.detect_layout(root)
+    cli_rel = (layout.runtime_rel / "cli.py").as_posix()
+    structure_rel = (layout.runtime_rel / "check_structure.py").as_posix()
     path = root / HOOKS_FILE
-    hint = (
-        "Restore hooks file (`python scripts/harness/cli.py init`), then run "
-        "`python scripts/harness/check_structure.py`."
-    )
+    hint = f"Restore {HOOKS_FILE} (`python {cli_rel} init`), then run `python {structure_rel}`."
     if not path.is_file():
         return Check("hooks", False, f"{HOOKS_FILE} is missing", hint)
     try:
@@ -177,9 +199,10 @@ def check_local_agents(root: Path) -> Check:
             True,
             "no undeclared collisions with global or reserved agents",
         )
+    cfg_rel = config.detect_layout(root).config_rel.as_posix()
     detail = f"{len(collisions)} collision(s): {'; '.join(collisions)}"
     hint = (
-        "Declare allowed overrides in harness.toml [agents].allow_override "
+        f"Declare allowed overrides in {cfg_rel} [agents].allow_override "
         "or rename colliding local agents."
     )
     return Check("local-agents", False, detail, hint)
@@ -415,16 +438,21 @@ def check_packs(
     external: bool = False,
 ) -> list[Check]:
     checks: list[Check] = []
+    layout = config.detect_layout(root)
+    cli_rel = (layout.runtime_rel / "cli.py").as_posix()
+    packs_rel = layout.packs_rel
+    cfg_rel = layout.config_rel.as_posix()
+    harness_layout = config.detect_layout(harness_root) if harness_root is not None else None
     is_canonical = (root / "plugin" / "plugin.json").is_file()
     for name in packs:
-        manifest = root / config.PACKS_RELATIVE / name / config.PACK_FILE
-        hint = f"Run `python scripts/harness/cli.py init --packs {name}`."
+        manifest = root / packs_rel / name / config.PACK_FILE
+        hint = f"Run `python {cli_rel} init --packs {name}`."
         if manifest.is_file():
             installed = True
             detail = manifest.relative_to(root).as_posix()
             if not external and not is_canonical:
                 try:
-                    pack = config.load_pack(root, name)
+                    pack = config.load_pack(root, name, layout=layout)
                 except ConfigError as exc:
                     installed = False
                     detail = str(exc)
@@ -441,13 +469,17 @@ def check_packs(
                         detail = f"missing pack item(s): {', '.join(missing)}"
         elif (
             harness_root is not None
-            and (harness_root / config.PACKS_RELATIVE / name / config.PACK_FILE).is_file()
+            and harness_layout is not None
+            and (harness_root / harness_layout.packs_rel / name / config.PACK_FILE).is_file()
         ):
             installed = True
-            detail = f"external:{config.PACKS_RELATIVE.as_posix()}/{name}/{config.PACK_FILE}"
+            detail = f"external:{harness_layout.packs_rel.as_posix()}/{name}/{config.PACK_FILE}"
         else:
             installed = False
-            detail = f"enabled in harness.toml but harness/packs/{name}/pack.toml is missing"
+            detail = (
+                f"enabled in {cfg_rel} but "
+                f"{packs_rel.as_posix()}/{name}/{config.PACK_FILE} is missing"
+            )
         checks.append(
             Check(
                 f"pack:{name}",
@@ -509,16 +541,19 @@ def check_selected_skills(
     if profile is None and not skills:
         return Check("selected-skills", True, "no profile or extra skills configured")
 
-    catalog_path = root / config.CATALOG_RELATIVE
+    layout = config.detect_layout(root)
+    cli_rel = (layout.runtime_rel / "cli.py").as_posix()
+    catalog_rel = layout.catalog_rel.as_posix()
+    catalog_path = root / layout.catalog_rel
     if catalog_path.is_file():
         try:
-            cat = config.load_catalog(root)
+            cat = config.load_catalog(root, layout=layout)
         except ConfigError as exc:
             return Check(
                 "selected-skills",
                 False,
                 str(exc),
-                "Restore harness/catalog.toml (`python scripts/harness/cli.py init --force`).",
+                f"Restore {catalog_rel} (`python {cli_rel} init --force`).",
             )
         seed_skills = (
             list(cat.profiles[profile].skills)
@@ -555,7 +590,7 @@ def check_selected_skills(
             "selected-skills",
             False,
             f"missing selected skill(s): {', '.join(missing)}",
-            "Run `python scripts/harness/cli.py init --force` to restore selected skills.",
+            f"Run `python {cli_rel} init --force` to restore selected skills.",
         )
     return Check("selected-skills", True, f"{len(expected)} selected skill(s) present")
 
@@ -639,7 +674,7 @@ def run_checks(
     executable: str = sys.executable,
     external: bool = False,
 ) -> tuple[Check, ...]:
-    target = root / "harness.toml" if config_path is None else config_path
+    target = config.resolve_config_path(root) if config_path is None else config_path
     harness_fallback = REPO_ROOT if external else None
     cfg, config_check = load_config(target, harness_root=harness_fallback)
     hooks_check = (
@@ -709,10 +744,11 @@ def main(
     effective_root = root if parsed.repo_root is None else parsed.repo_root
     effective_config = config_path if parsed.config is None else parsed.config
     if effective_config is None and parsed.repo_root is not None:
-        effective_config = effective_root / "harness.toml"
+        effective_config = config.resolve_config_path(effective_root)
+    effective_layout = _layout_for_config(effective_root, effective_config)
     external = (parsed.repo_root is not None or parsed.config is not None) and (
         effective_root.resolve() != REPO_ROOT.resolve()
-        or not (effective_root / config.CORE_RELATIVE).is_file()
+        or not (effective_root / effective_layout.core_rel).is_file()
     )
     checks = run_checks(
         runner=runner,

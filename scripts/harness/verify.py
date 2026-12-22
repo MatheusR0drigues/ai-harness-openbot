@@ -70,6 +70,64 @@ class RunResult:
 Runner = Callable[[Sequence[str], int], RunResult]
 
 
+def _layout_for_config(root: Path, config_path: Path | None = None) -> config.Layout:
+    if (
+        config_path is not None
+        and config_path.parent.name == ".harness"
+        and config_path.name == "config.toml"
+    ):
+        return config.DOTDIR_LAYOUT
+    return config.detect_layout(root)
+
+
+def _no_stack_warning(layout: config.Layout) -> str:
+    if layout == config.SOURCE_LAYOUT:
+        return NO_STACK_WARNING
+    return (
+        f"WARNING: no stack gates configured (see {layout.config_rel.as_posix()} and the "
+        "harness-setup skill)"
+    )
+
+
+def _rerun_hint(layout: config.Layout) -> str:
+    if layout == config.SOURCE_LAYOUT:
+        return RERUN
+    return (
+        f"Re-run `python {layout.runtime_rel.as_posix()}/verify.py` (add `--fast` between tasks)."
+    )
+
+
+def _stale_shim_hint(layout: config.Layout) -> str:
+    if layout == config.SOURCE_LAYOUT:
+        return STALE_SHIM_HINT
+    return (
+        "The virtual-environment shim is stale. Run "
+        f"`python {layout.runtime_rel.as_posix()}/doctor.py`, then `uv sync --reinstall`."
+    )
+
+
+def _resolve_external_token(
+    norm: str, repo_root: Path, harness_root: Path, harness_layout: config.Layout
+) -> str | None:
+    prefix_groups = (
+        (("scripts/harness/", ".harness/runtime/"), harness_layout.runtime_rel.as_posix() + "/"),
+        (("harness/packs/", ".harness/packs/"), harness_layout.packs_rel.as_posix() + "/"),
+    )
+    for prefixes, target_prefix in prefix_groups:
+        matched = next((prefix for prefix in prefixes if norm.startswith(prefix)), None)
+        if matched is None:
+            continue
+        if (repo_root / norm).exists():
+            return None
+        if (harness_root / norm).exists():
+            return str(harness_root / norm)
+        mapped_rel = target_prefix + norm[len(matched) :]
+        if (harness_root / mapped_rel).exists():
+            return str(harness_root / mapped_rel)
+        return None
+    return None
+
+
 def resolve_command(
     command: Sequence[str],
     *,
@@ -87,14 +145,12 @@ def resolve_command(
     if resolved and resolved[0] == "python":
         resolved[0] = sys.executable
     if repo_root.resolve() != harness_root.resolve():
+        harness_layout = config.detect_layout(harness_root)
         for idx in range(1, len(resolved)):
             norm = resolved[idx].replace("\\", "/")
-            if (
-                norm.startswith(("scripts/harness/", "harness/packs/"))
-                and not (repo_root / norm).exists()
-                and (harness_root / norm).exists()
-            ):
-                resolved[idx] = str(harness_root / norm)
+            rewritten = _resolve_external_token(norm, repo_root, harness_root, harness_layout)
+            if rewritten is not None:
+                resolved[idx] = rewritten
         if any(Path(token).name == "check_secrets.py" for token in resolved):
             if "--repo-root" not in resolved:
                 resolved.extend(["--repo-root", str(repo_root)])
@@ -230,7 +286,14 @@ def skip_reason(gate: Gate, root: Path, cache: dict[str, bool] | None = None) ->
     return f"requires_glob {gate.requires_glob} matched no file"
 
 
-def format_failure(gate: Gate, result: RunResult, max_lines: int = MAX_LINES) -> str:
+def format_failure(
+    gate: Gate,
+    result: RunResult,
+    max_lines: int = MAX_LINES,
+    *,
+    layout: config.Layout | None = None,
+) -> str:
+    active_layout = config.detect_layout(REPO_ROOT) if layout is None else layout
     lines = [line for line in result.output.splitlines() if line.strip()]
     report = [
         f"GATE FAILED: {gate.name} (exit code {result.returncode})",
@@ -243,7 +306,7 @@ def format_failure(gate: Gate, result: RunResult, max_lines: int = MAX_LINES) ->
     lowered = result.output.lower()
     diagnoses: list[str] = []
     if STALE_SHIM in lowered:
-        diagnoses.append(STALE_SHIM_HINT)
+        diagnoses.append(_stale_shim_hint(active_layout))
     if (
         "module not installed" in lowered
         or "missing or corrupted provider plugins" in lowered
@@ -254,7 +317,7 @@ def format_failure(gate: Gate, result: RunResult, max_lines: int = MAX_LINES) ->
         diagnoses.append(NODE_MODULES_HINT)
     if diagnoses:
         report += ["--- environment diagnosis ---", *diagnoses]
-    report += ["--- fix hint ---", gate.hint, RERUN]
+    report += ["--- fix hint ---", gate.hint, _rerun_hint(active_layout)]
     return "\n".join(report)
 
 
@@ -265,8 +328,11 @@ def run_gates(
     root: Path = REPO_ROOT,
     harness_root: Path = REPO_ROOT,
     config_path: Path | None = None,
+    *,
+    layout: config.Layout | None = None,
 ) -> tuple[bool, str]:
     """Run gates in order; conditional gates without matching files are skipped, not failed."""
+    active_layout = _layout_for_config(root, config_path) if layout is None else layout
     passed: list[str] = []
     skipped: list[str] = []
     cache: dict[str, bool] = {}
@@ -284,7 +350,11 @@ def run_gates(
         result = runner(cmd, gate.timeout)
         if result.returncode != 0:
             header = f"Passed: {', '.join(passed)}" if passed else "Passed: (none)"
-            report = [header, *skipped, format_failure(gate, result, max_lines)]
+            report = [
+                header,
+                *skipped,
+                format_failure(gate, result, max_lines, layout=active_layout),
+            ]
             return False, "\n".join(report)
         passed.append(gate.name)
     banner = f"{SUCCESS_BANNER} ({', '.join(passed) or 'none'})"
@@ -322,8 +392,9 @@ def main(
         (REPO_ROOT if root is None else root) if args.repo_root is None else args.repo_root
     )
     effective_config = config_path if args.config is None else args.config
-    if effective_config is None and args.repo_root is not None:
-        effective_config = effective_root / "harness.toml"
+    if effective_config is None and (args.repo_root is not None or root is not None):
+        effective_config = config.resolve_config_path(effective_root)
+    active_layout = _layout_for_config(effective_root, effective_config)
     external_mode = args.repo_root is not None or args.config is not None
     try:
         cfg = config.load(
@@ -333,8 +404,9 @@ def main(
     except ConfigError as exc:
         print(f"HARNESS CONFIG INVALID: {exc}")
         print(
-            "--- fix hint ---\nFix harness.toml or harness/core.toml; the schema is documented "
-            "in scripts/harness/config.py."
+            f"--- fix hint ---\nFix {active_layout.config_rel.as_posix()} or "
+            f"{active_layout.core_rel.as_posix()}; the schema is documented "
+            f"in {active_layout.runtime_rel.as_posix()}/config.py."
         )
         return 1
     selected = select_gates(cfg.gates, args.fast, args.group)
@@ -356,11 +428,12 @@ def main(
         root=effective_root,
         harness_root=REPO_ROOT,
         config_path=effective_config,
+        layout=active_layout,
     )
     print(report)
     # The `harness` group is the stack of a harness source repository (its own tests and lint).
     if not any(g.group in ("stack", "harness") for g in cfg.gates):
-        print(NO_STACK_WARNING)
+        print(_no_stack_warning(active_layout))
     return 0 if ok else 1
 
 

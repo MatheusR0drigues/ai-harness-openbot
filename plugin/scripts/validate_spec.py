@@ -1227,7 +1227,9 @@ def _check_stale_base_digest(
 
 
 def _read_ecosystem_from_harness_toml(root: Path) -> dict[str, object]:
-    toml_path = root / "harness.toml"
+    dotdir_path = root / ".harness" / "config.toml"
+    legacy_path = root / "harness.toml"
+    toml_path = dotdir_path if (dotdir_path.exists() or dotdir_path.is_symlink()) else legacy_path
     if not toml_path.is_file() or toml_path.is_symlink() or os.path.islink(toml_path):
         return {}
     try:

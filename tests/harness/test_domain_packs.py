@@ -1055,3 +1055,147 @@ def test_contract_hashes_lf_normalization_write_and_security(
         )
         assert "symlink" in capsys.readouterr().err
         assert not (contracts / "linked.schema.sha256").exists()
+
+
+@pytest.mark.parametrize(("pack", "script", "rel", "content"), PROJECTED_FINDINGS)
+def test_pack_scanner_runs_with_dotdir_harness_runtime(
+    tmp_path: Path, pack: str, script: str, rel: str, content: str
+) -> None:
+    target = tmp_path / ".harness" / "packs" / pack / "scripts" / script
+    target.parent.mkdir(parents=True)
+    shutil.copyfile(REPO_ROOT / "harness" / "packs" / pack / "scripts" / script, target)
+    runtime = tmp_path / ".harness" / "runtime"
+    runtime.mkdir(parents=True)
+    shutil.copyfile(
+        REPO_ROOT / "scripts" / "harness" / "check_secrets.py", runtime / "check_secrets.py"
+    )
+    (tmp_path / ".harness" / "config.toml").write_text(
+        '[project]\nname = "demo"\n', encoding="utf-8"
+    )
+    (tmp_path / ".gitignore").write_text("ignored/\n", encoding="utf-8")
+    for folder in ("", "ignored/"):
+        finding = tmp_path / (folder + rel)
+        finding.parent.mkdir(parents=True, exist_ok=True)
+        finding.write_text(content, encoding="utf-8")
+    git_argv = ["git", "-c", "core.fsmonitor=false", "-C", str(tmp_path)]
+    subprocess.run([*git_argv, "init", "-q"], timeout=60, capture_output=True, check=True)
+    subprocess.run([*git_argv, "add", "-A"], timeout=60, capture_output=True, check=True)
+
+    result = subprocess.run(
+        [sys.executable, "-B", str(target), "--root", str(tmp_path)],
+        cwd=tmp_path,
+        timeout=60,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert rel in output
+    assert "ignored/" not in output
+
+
+def test_spark_and_pbip_find_root_accepts_dotdir_config(tmp_path: Path) -> None:
+    dotdir_repo = tmp_path / "dotdir_repo"
+    (dotdir_repo / ".harness").mkdir(parents=True)
+    (dotdir_repo / ".harness" / "config.toml").write_text(
+        '[project]\nname = "demo"\n', encoding="utf-8"
+    )
+    sub = dotdir_repo / "src" / "pkg"
+    sub.mkdir(parents=True)
+
+    assert spark_mod.find_root(sub) == dotdir_repo.resolve()
+    assert pbip_mod.find_root(sub) == dotdir_repo.resolve()
+
+
+def test_contract_hashes_reads_ecosystem_contracts_from_dotdir_with_legacy_fallback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dotdir_repo = tmp_path / "dotdir_contracts"
+    (dotdir_repo / "contracts").mkdir(parents=True)
+    (dotdir_repo / ".git").mkdir()
+    (dotdir_repo / ".harness").mkdir()
+    schema = dotdir_repo / "contracts" / "item.v1.schema.json"
+    schema.write_bytes(b'{\n  "type": "object"\n}\n')
+    assert contract_hashes_mod.main(["--root", str(dotdir_repo), "--write"]) == 0
+    capsys.readouterr()
+
+    (dotdir_repo / ".harness" / "config.toml").write_text(
+        '[project]\nname = "catalog"\n\n[ecosystem]\nrole = "producer"\n'
+        'contracts = ["contracts/item.v1.schema.json", "contracts/missing.v1.schema.json"]\n',
+        encoding="utf-8",
+    )
+    assert contract_hashes_mod.main(["--root", str(dotdir_repo)]) == 1
+    assert "missing contract `contracts/missing.v1.schema.json`" in capsys.readouterr().err
+
+    # Fallback to legacy harness.toml when .harness/config.toml does not exist.
+    legacy_repo = tmp_path / "legacy_contracts"
+    (legacy_repo / "contracts").mkdir(parents=True)
+    (legacy_repo / ".git").mkdir()
+    (legacy_repo / "harness.toml").write_text(
+        '[project]\nname = "legacy"\n\n[ecosystem]\nrole = "producer"\n'
+        'contracts = ["contracts/missing.v1.schema.json"]\n',
+        encoding="utf-8",
+    )
+    assert contract_hashes_mod.main(["--root", str(legacy_repo)]) == 1
+    assert "missing contract `contracts/missing.v1.schema.json`" in capsys.readouterr().err
+
+
+def test_pbip_sanity_resolves_dotdir_baseline_past_dot_filter(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    proj = tmp_path / "dotdir_bi"
+    tables_dir = proj / "Modelo.SemanticModel" / "definition" / "tables"
+    tables_dir.mkdir(parents=True)
+    (proj / ".git").mkdir()
+    (proj / ".harness" / "runtime").mkdir(parents=True)
+    (proj / ".harness" / "packs" / "bi-pbip").mkdir(parents=True)
+    (proj / ".harness" / "config.toml").write_text('[project]\nname = "bi"\n', encoding="utf-8")
+    (proj / ".harness" / "baseline.json").write_text('{"controls": []}\n', encoding="utf-8")
+    (proj / ".harness" / "runtime" / "x.json").write_text("{}\n", encoding="utf-8")
+    (proj / ".harness" / "packs" / "bi-pbip" / "x.json").write_text("{}\n", encoding="utf-8")
+    (proj / "harness").mkdir()
+    (proj / "harness" / "baseline.json").write_text('{"controls": []}\n', encoding="utf-8")
+    tmdl = tables_dir / "Medidas.tmdl"
+    tmdl.write_text("table Medidas\n\tmeasure Simples = [A] / [B]\n", encoding="utf-8")
+
+    root = str(proj)
+    assert pbip_mod.main(["--root", root, "--write-baseline"]) == 0
+    capsys.readouterr()
+
+    dotdir_baseline = proj / ".harness" / "pbip-sanity-baseline.json"
+    assert dotdir_baseline.is_file()
+    assert not (proj / "harness" / "pbip-sanity-baseline.json").exists()
+
+    # Subsequent scan reads .harness/pbip-sanity-baseline.json automatically.
+    assert pbip_mod.main(["--root", root]) == 0
+    capsys.readouterr()
+
+    # Sensitive/hidden targets remain blocked.
+    refused = [
+        ["--root", root, "--baseline", ".harness/baseline.json", "--write-baseline"],
+        ["--root", root, "--baseline", ".harness/runtime/x.json", "--write-baseline"],
+        ["--root", root, "--baseline", ".harness/packs/bi-pbip/x.json", "--write-baseline"],
+        ["--root", root, "--baseline", "harness/baseline.json", "--write-baseline"],
+        ["--root", root, "--baseline", ".secret/x.json", "--write-baseline"],
+    ]
+    for argv in refused:
+        before = _snapshot_tree(tmp_path)
+        assert pbip_mod.main(argv) == 1, argv
+        assert _snapshot_tree(tmp_path) == before, argv
+        assert "[pbip-sanity]" in capsys.readouterr().err, argv
+
+    # Legacy fallback without .harness/ uses harness/pbip-sanity-baseline.json.
+    legacy = tmp_path / "legacy_bi"
+    legacy_tables = legacy / "Modelo.SemanticModel" / "definition" / "tables"
+    legacy_tables.mkdir(parents=True)
+    (legacy / ".git").mkdir()
+    (legacy_tables / "Medidas.tmdl").write_text(
+        "table Medidas\n\tmeasure Simples = [A] / [B]\n", encoding="utf-8"
+    )
+    assert pbip_mod.main(["--root", str(legacy), "--write-baseline"]) == 0
+    capsys.readouterr()
+    assert (legacy / "harness" / "pbip-sanity-baseline.json").is_file()
+    assert pbip_mod.main(["--root", str(legacy)]) == 0
+    capsys.readouterr()

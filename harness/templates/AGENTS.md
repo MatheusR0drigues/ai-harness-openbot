@@ -9,7 +9,7 @@ Ainda não preenchido. Antes de iniciar trabalho de feature, registre propósito
 
 ## Stack
 
-Ainda não definida. Execute `harness-setup` para configurar `harness.toml` e ativar os packs aplicáveis entre os 15 disponíveis (`python`, `node`, `web-ui`, `web-bff`, `research-guard`, `data-engineering`, `data-contracts`, `api-contracts`, `bi-pbip`, `terraform`, `azure-cloud`, `ai-engineering`, `github`, `release-craft`, `chatbot-agents`). O runtime de hooks e gates usa apenas biblioteca padrão Python (`>= 3.11`).
+Ainda não definida. Execute `harness-setup` para configurar `.harness/config.toml` e ativar os packs aplicáveis entre os 15 disponíveis (`python`, `node`, `web-ui`, `web-bff`, `research-guard`, `data-engineering`, `data-contracts`, `api-contracts`, `bi-pbip`, `terraform`, `azure-cloud`, `ai-engineering`, `github`, `release-craft`, `chatbot-agents`). O runtime de hooks e gates usa apenas biblioteca padrão Python (`>= 3.11`).
 
 ## Comandos
 
@@ -17,15 +17,15 @@ Em sistemas Unix onde `python` apontar para Python 2 ou não existir, utilize `p
 
 | Objetivo | Comando |
 | :--- | :--- |
-| Gate completo (antes de concluir entrega) | `python scripts/harness/verify.py` |
-| Gate parcial entre tarefas (`--fast`) | `python scripts/harness/verify.py --fast` |
-| Diagnóstico do ambiente | `python scripts/harness/doctor.py` |
-| Varredura de segredos | `python scripts/harness/check_secrets.py` |
-| Varredura de conteúdo não confiável | `python scripts/harness/check_untrusted.py` |
-| Auditoria de baseline de controles | `python scripts/harness/check_controls.py` |
-| Varredura estática de riscos de código | `python scripts/harness/check_code_risks.py` |
-| Validação de especificações | `python scripts/harness/validate_spec.py --all` |
-| Verificação estrutural do harness | `python scripts/harness/check_structure.py` |
+| Gate completo (antes de concluir entrega) | `python .harness/runtime/verify.py` |
+| Gate parcial entre tarefas (`--fast`) | `python .harness/runtime/verify.py --fast` |
+| Diagnóstico do ambiente | `python .harness/runtime/doctor.py` |
+| Varredura de segredos | `python .harness/runtime/check_secrets.py` |
+| Varredura de conteúdo não confiável | `python .harness/runtime/check_untrusted.py` |
+| Auditoria de baseline de controles | `python .harness/runtime/check_controls.py` |
+| Varredura estática de riscos de código | `python .harness/runtime/check_code_risks.py` |
+| Validação de especificações | `python .harness/runtime/validate_spec.py --all` |
+| Verificação estrutural do harness | `python .harness/runtime/check_structure.py` |
 
 ## Topologia do Repositório
 
@@ -34,8 +34,8 @@ Em sistemas Unix onde `python` apontar para Python 2 ou não existir, utilize `p
 - `.agents/skills/`: 6 skills de workflow do Core Bundle (`spec-fast-track`, `spec-driven`, `review`, `fix-bug`, `write-tests`, `git-worktree-flow`) e skills dos packs.
 - `.github/workflows/harness-verify.yml`: gate obrigatório de CI OpenBot projetado pelo `init`.
 - `specs/<feature>/`: especificações `spec-driven` (`requirements.md`, `design.md`, `tasks.md`, `progress.md`).
-- `scripts/harness/`: runtime `stdlib-only` de hooks, guardas e sensores determinísticos.
-- `harness/core.toml` e `harness.toml`: baseline de controles e configuração local do projeto.
+- `.harness/runtime/`: runtime `stdlib-only` de hooks, guardas e sensores determinísticos.
+- `.harness/core.toml` e `.harness/config.toml`: baseline de controles e configuração local do projeto.
 - `docs/context/<arquivo>.md`: contexto topológico sob demanda em repositórios de domínio rico (Perfil 3: catálogos, pipelines, integrações).
 - `contracts/<dominio>.*` ou `schemas/<dominio>.*`: contratos consumidos em produção (nunca dentro de `.agents/`).
 - `docs/adr/`: registros de decisões arquiteturais.
@@ -57,15 +57,15 @@ Em sistemas Unix onde `python` apontar para Python 2 ou não existir, utilize `p
 
 ## Fluxo de Trabalho
 
-1. **Tier 0 (Micro — 1–2 arquivos triviais):** edição direta + `python scripts/harness/verify.py --fast` + inspeção do diff.
-2. **Tier 1 (Fast-Track — até 3–5 arquivos sem contrato/segurança):** plano curto inline (`spec-fast-track`, sem criar pasta de spec), delegação em `flash` (escala para `inherit` após 1 falha de gate), `python scripts/harness/verify.py --fast` e `git diff --stat`.
-3. **Tier 2 (`spec-driven` completo):** feature, contrato, segurança ou `>5` arquivos exigem novo tópico dedicado via `openbot.start_task` (mantendo o `Main chat` limpo na `main`), `specs/<feature>/`, orquestração em ondas via `run_workflow` (`/data/OpenBot/Shared/ai-harness-openbot/workflows/spec_dag_runner.py`), `python scripts/harness/verify.py`, `git diff --stat` e revisão independente (`code-reviewer` + `security-auditor`).
+1. **Tier 0 (Micro — 1–2 arquivos triviais):** edição direta + `python .harness/runtime/verify.py --fast` + inspeção do diff.
+2. **Tier 1 (Fast-Track — até 3–5 arquivos sem contrato/segurança):** plano curto inline (`spec-fast-track`, sem criar pasta de spec), delegação em `flash` (escala para `inherit` após 1 falha de gate), `python .harness/runtime/verify.py --fast` e `git diff --stat`.
+3. **Tier 2 (`spec-driven` completo):** feature, contrato, segurança ou `>5` arquivos exigem novo tópico dedicado via `openbot.start_task` (mantendo o `Main chat` limpo na `main`), `specs/<feature>/`, orquestração em ondas via `run_workflow` (`/data/OpenBot/Shared/ai-harness-openbot/workflows/spec_dag_runner.py`), `python .harness/runtime/verify.py`, `git diff --stat` e revisão independente (`code-reviewer` + `security-auditor`).
 4. **Bug:** skill `fix-bug`; o teste de regressão automatizado é escrito antes da correção e precisa reproduzir a falha; o bug não trivial vira entrada no Registro de erros.
 
 ## Critério de Pronto
 
 - Requisitos e critérios de aceite aplicáveis cobertos por testes determinísticos (sem rede real, relógio real ou `sleep` longo).
-- `python scripts/harness/verify.py` retornando código `0` após a edição final.
+- `python .harness/runtime/verify.py` retornando código `0` após a edição final.
 - `git diff --stat` auditado sem arquivos fora do escopo ou segredos residuais.
 
 ## Mapa de Conhecimento
@@ -74,5 +74,5 @@ Em sistemas Unix onde `python` apontar para Python 2 ou não existir, utilize `p
 - **Camada Morna (`model_decision` / `glob`):** `.agents/rules/behavior.md`, `.agents/rules/testing.md`, regras de packs em `.agents/rules/` e skills em `.agents/skills/`.
 - **Camada Fria (sob demanda):** subagentes em `.agents/agents/`, `docs/context/<arquivo>.md` (quando Perfil 3) e decisões arquiteturais em `docs/adr/`.
 - **Registro de erros (sob demanda):** `.agents/rules/anti-patterns.md`; projeto com registro próprio troca este caminho.
-- **Baseline de controles:** `harness/core.toml` e `harness.toml`.
+- **Baseline de controles:** `.harness/core.toml` e `.harness/config.toml`.
 - **Kit compartilhado OpenBot:** `/data/OpenBot/Shared/ai-harness-openbot`.

@@ -1,6 +1,6 @@
 # ai-harness
 
-Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.17.0** (licença [MIT](LICENSE)).
+Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.18.0** (licença [MIT](LICENSE)).
 
 O `ai-harness` transforma qualquer repositório em um ambiente seguro e verificável para agentes: regras universais em PT-BR, skills de workflow, subagentes nativos, hooks de ciclo de vida, guardas de segurança em tempo real e gates determinísticos. A partir da v0.4.0, tudo isso é projetado **dentro do próprio repositório** por um único comando (`cli.py init`), sem depender de instalação global ([ADR-0038](docs/adr/0038-standalone-kit-and-opensource-packaging.md)).
 
@@ -8,6 +8,11 @@ O `ai-harness` transforma qualquer repositório em um ambiente seguro e verific�
 > Em runtime, todos os scripts do harness (`scripts/harness/`, `plugin/scripts/` e `harness/packs/`) dependem apenas da biblioteca padrão do Python (`>= 3.11`, `[project] dependencies = []`). Ferramentas como `pytest`, `ruff` e `pyright` são usadas apenas no desenvolvimento do próprio `ai-harness` via `uv`.
 
 ---
+
+## O que mudou na v0.18.0
+
+- **Layout consolidado `<alvo>/.harness/` para repositórios consumidores ([ADR-0061](docs/adr/0061-harness-dotdir-layout.md)):** `cli.py init` passa a projetar toda a infraestrutura do kit sob `<alvo>/.harness/` (`config.toml`, `core.toml`, `baseline.json`, `catalog.toml`, `runtime/` sem `init.py`/`catalog.py` e `packs/<pack>/` sem `rules/` duplicado), mantendo `scripts/harness/`, `harness/`, `harness.toml` e `plugin/` intactos na fonte canônica e detectando o layout dinamicamente via `Layout` em `scripts/harness/config.py`.
+- **Migração segura por allowlist e paridade nos 3 dialetos:** migra consumidores legados preservando comentários de `harness.toml` -> `<alvo>/.harness/config.toml` e hooks de terceiros, omitindo `docs/adr/0000-template.md` no Perfil 1, organizando `.claude/rules/{core,packs,project}/` recursivamente com hooks ancorados em `${CLAUDE_PROJECT_DIR}/.harness/...`, atualizando o workflow OpenBot para `<alvo>/.harness/runtime/`, adicionando `--exclude .harness` nos gates `ruff` do pack `python` e sincronizando a versão para `0.18.0`.
 
 ## O que mudou na v0.17.0
 
@@ -76,7 +81,7 @@ O `ai-harness` transforma qualquer repositório em um ambiente seguro e verific�
 
 | Superfície | Origem no repo | Onde atua | O que entrega |
 | :--- | :--- | :--- | :--- |
-| **Kit Local (standalone)** | `scripts/harness/` + `harness/` + `plugin/` | Cada repositório alvo, via `cli.py init` | Core Bundle e packs em `<alvo>/.agents/`, gate de CI em `.github/workflows/harness-verify.yml`, motor DAG (`dag_runner.py`), baseline `harness/core.toml`, `check_tamper.py` + `harness/baseline.json` e runner `verify.py`. É o modo principal. |
+| **Kit Local (standalone)** | `scripts/harness/` + `harness/` + `plugin/` | Cada repositório alvo, via `cli.py init` | Core Bundle e packs em `<alvo>/.agents/`, gate de CI em `.github/workflows/harness-verify.yml`, motor DAG (`dag_runner.py`), baseline `<alvo>/.harness/core.toml`, `<alvo>/.harness/runtime/` (`check_tamper.py` + `<alvo>/.harness/baseline.json`, `verify.py`) e config `<alvo>/.harness/config.toml` ([ADR-0061](docs/adr/0061-harness-dotdir-layout.md)). É o modo principal. |
 | **Plugin Global (opcional)** | `plugin/` | `/data/OpenBot/Shared/ai-harness-openbot/` | Catálogo completo: regras universais, 49 skills, 5 subagentes e scripts auxiliares (`check_secrets.py`, `validate_spec.py`, `pr_via_rest_api.py`). **Não** injeta CI gate nem altera `mcp_config.json`. |
 
 O `plugin/` é a fonte única do conteúdo: `init` copia dele apenas o Core Bundle e o que os packs escolhidos declaram, mantendo cada projeto enxuto. Não há sincronização automática entre repositórios por CI ou GitHub App; atualizar o kit é sempre uma reexecução explícita de `cli.py init --force`.
@@ -134,16 +139,16 @@ python scripts\harness\cli.py init --target <caminho-do-projeto> --profile 2 --p
 # Instalar o kit + perfil + packs escolhidos (e skills avulsas opcionais)
 python scripts\harness\cli.py init --target <caminho-do-projeto> --profile 2 --packs python,web-bff --skills verify-app
 
-# Atualizar arquivos kit-owned preservando o harness.toml existente (ou usar --sync-config para atualizá-lo)
+# Atualizar arquivos kit-owned preservando o config existente (e migrando legado para .harness/config.toml)
 python scripts\harness\cli.py init --target <caminho-do-projeto> --force
 ```
 
-O plano inteiro é calculado e validado antes da primeira escrita: pedido inválido ou conflito não grava nada. No destino (`<alvo>`), os arquivos se dividem em três grupos:
+O plano inteiro é calculado e validado antes da primeira escrita: pedido inválido ou conflito não grava nada. No destino (`<alvo>`), tudo fica consolidado sob `<alvo>/.harness/`, `<alvo>/.agents/` e `AGENTS.md` (sem pastas `scripts/` ou `harness/` na raiz), dividido em três grupos:
 
-- **`kit-owned`** (atualizáveis com `--force`; conflito aborta sem `--force`): `scripts/harness/`, `harness/core.toml`, `harness/baseline.json`, Core Bundle em `<alvo>/.agents/{rules,agents,skills}/`, pastas dos packs em `harness/packs/` e regras/skills/subagentes dos packs em `<alvo>/.agents/`.
-- **`project-owned`** (criados uma vez e nunca sobrescritos, nem com `--force`): `AGENTS.md`, `harness.toml`, `.github/workflows/harness-verify.yml`, `<alvo>/.agents/rules/{product,tech,structure,anti-patterns}.md`, `docs/adr/0000-template.md` e `<alvo>/docs/links.txt` (quando `research-guard` está selecionado). Sementes listadas em `[init] skip_templates` do `harness.toml` do alvo são puladas.
+- **`kit-owned`** (atualizáveis com `--force`; conflito aborta sem `--force`): `<alvo>/.harness/runtime/`, `<alvo>/.harness/core.toml`, `<alvo>/.harness/baseline.json`, `<alvo>/.harness/catalog.toml`, Core Bundle em `<alvo>/.agents/{rules,agents,skills}/`, pastas dos packs em `<alvo>/.harness/packs/` e regras/skills/subagentes dos packs em `<alvo>/.agents/`.
+- **`project-owned`** (criados uma vez e nunca sobrescritos, nem com `--force`): `AGENTS.md`, `<alvo>/.harness/config.toml` (migrado byte a byte de `harness.toml` legado se existir), `.github/workflows/harness-verify.yml`, `<alvo>/.agents/rules/{product,tech,structure,anti-patterns}.md`, `docs/adr/0000-template.md` (nos Perfis 2 e 3) e `<alvo>/docs/links.txt` (quando `research-guard` está selecionado). Sementes listadas em `[init] skip_templates` de `<alvo>/.harness/config.toml` são puladas.
 
-Depois do `init`, rode no repositório alvo `python scripts/harness/doctor.py` para conferir versão, Core Bundle e packs, e `python scripts/harness/verify.py` para executar os gates.
+Depois do `init`, rode no repositório alvo `python .harness/runtime/doctor.py` para conferir versão, Core Bundle e packs, e `python .harness/runtime/verify.py` para executar os gates.
 
 ### 2. Sincronizar o Repositório Compartilhado (`/data/OpenBot/Shared/ai-harness-openbot`)
 
@@ -180,7 +185,7 @@ uv sync
 - **Sem hooks locais bloqueantes:** `scripts/harness/dialect.py` opera em modo hookless (`HOOKS_REL = ""`, `IS_HOOKLESS = True`); não há arquivo local de hooks nem interceptação local bloqueante de ferramentas.
 - **Orquestração DAG Nível 2 (`workflows/spec_dag_runner.py`):** executa `specs/<feature>/tasks.md` em ondas topológicas via `scripts/harness/dag_runner.py` com semáforo `1..4` workers (padrão `2`), escalonamento `flash` -> `pro` -> `ANTI_LOOP_BLOCKED`, persistência SQLite (`harness_tasks` / `harness_verdicts` vinculados a `commit_sha`) e detecção *Ratchet*.
 - **Integridade SHA-256 (`scripts/harness/check_tamper.py`):** valida hashes LF-normalizados de `harness/core.toml` e `scripts/harness/*.py` contra `harness/baseline.json`.
-- **Gate de CI projetado (`harness/templates/harness-verify.yml`):** `cli.py init` grava `.github/workflows/harness-verify.yml` com `permissions: contents: read`, Actions fixadas por SHA-40 e zero secrets, executando `python scripts/harness/check_tamper.py` e `python scripts/harness/verify.py`.
+- **Gate de CI projetado (`harness/templates/harness-verify.yml`):** `cli.py init` grava `.github/workflows/harness-verify.yml` com `permissions: contents: read`, Actions fixadas por SHA-40 e zero secrets, executando `python .harness/runtime/check_tamper.py` e `python .harness/runtime/verify.py`.
 
 ### Gates obrigatórios (`harness/core.toml`)
 

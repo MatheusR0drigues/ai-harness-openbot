@@ -504,3 +504,108 @@ def test_has_matching_file_prunes_claude_worktrees_and_nested_git(tmp_path: Path
 
     (tmp_path / "real.tf").write_text("", encoding="utf-8")
     assert verify.has_matching_file(tmp_path, "**/*.tf") is True
+
+
+@pytest.mark.parametrize(
+    ("harness_is_dotdir", "cmd_path", "expected_rel"),
+    [
+        (False, ".harness/runtime/check_secrets.py", "scripts/harness/check_secrets.py"),
+        (
+            False,
+            ".harness/packs/python/scripts/audit_deps.py",
+            "harness/packs/python/scripts/audit_deps.py",
+        ),
+        (True, "scripts/harness/check_secrets.py", ".harness/runtime/check_secrets.py"),
+        (
+            True,
+            "harness/packs/python/scripts/audit_deps.py",
+            ".harness/packs/python/scripts/audit_deps.py",
+        ),
+        (True, ".harness/runtime/check_secrets.py", ".harness/runtime/check_secrets.py"),
+    ],
+)
+def test_resolve_command_translates_both_layouts_in_external_mode(
+    tmp_path: Path, harness_is_dotdir: bool, cmd_path: str, expected_rel: str
+) -> None:
+    harness_root = tmp_path / "harness_root"
+    if harness_is_dotdir:
+        (harness_root / ".harness" / "core.toml").parent.mkdir(parents=True, exist_ok=True)
+        (harness_root / ".harness" / "core.toml").write_text("", encoding="utf-8")
+    expected_script = harness_root / expected_rel
+    expected_script.parent.mkdir(parents=True, exist_ok=True)
+    expected_script.write_text("# script\n", encoding="utf-8")
+
+    target = tmp_path / "target"
+    target.mkdir()
+    ext_cfg = tmp_path / "ext.toml"
+    ext_cfg.write_text("", encoding="utf-8")
+
+    cmd = verify.resolve_command(
+        ("python", cmd_path),
+        repo_root=target,
+        harness_root=harness_root,
+        config_path=ext_cfg,
+    )
+
+    assert cmd[0] == sys.executable
+    assert Path(cmd[1]) == expected_script
+    if expected_script.name == "check_secrets.py":
+        assert "--repo-root" in cmd
+        assert str(target) in cmd
+        assert "--config" in cmd
+        assert str(ext_cfg) in cmd
+
+
+def test_main_external_repo_root_supports_dotdir_consumer(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = tmp_path / "dotdir_target"
+    cfg_path = target / ".harness" / "config.toml"
+    cfg_path.parent.mkdir(parents=True)
+    cfg_path.write_text(
+        '[project]\nname = "dotdir-ext"\n\n'
+        '[[gates]]\nname = "py-check"\ncommand = ["python", "-c", "print(1)"]\n'
+        'hint = "h"\ngroup = "stack"\n',
+        encoding="utf-8",
+    )
+
+    runner = FakeRunner()
+    code = verify.main(
+        ["--repo-root", str(target), "--group", "stack"],
+        runner=runner,
+    )
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert f"{verify.SUCCESS_BANNER} (py-check)" in out
+    assert runner.ran == ["print(1)"]
+
+
+def test_verify_dotdir_messages_and_hints_reference_dotdir_paths(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dotdir = tmp_path / ".harness"
+    dotdir.mkdir(parents=True)
+    (dotdir / "core.toml").write_text(
+        '[[gates]]\nname = "g0"\ncommand = ["python", "g0"]\nhint = "h"\ngroup = "core"\n',
+        encoding="utf-8",
+    )
+    (dotdir / "config.toml").write_text('[project]\nname = "dotdir"\n', encoding="utf-8")
+
+    code = verify.main([], runner=FakeRunner({"g0": RunResult(1, "boom")}), root=tmp_path)
+    fail_out = capsys.readouterr().out
+    assert code == 1
+    assert "Re-run `python .harness/runtime/verify.py`" in fail_out
+
+    ok_code = verify.main([], runner=FakeRunner(), root=tmp_path)
+    warn_out = capsys.readouterr().out
+    assert ok_code == 0
+    assert ".harness/config.toml" in warn_out
+
+    (dotdir / "config.toml").write_text("[[gates]\n", encoding="utf-8")
+    bad_code = verify.main([], runner=FakeRunner(), root=tmp_path)
+    bad_out = capsys.readouterr().out
+    assert bad_code == 1
+    assert ".harness/config.toml" in bad_out
+    assert ".harness/core.toml" in bad_out
+    assert ".harness/runtime/config.py" in bad_out
