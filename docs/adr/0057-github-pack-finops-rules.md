@@ -1,0 +1,45 @@
+# ADR-0057: Regras FinOps de CI/CD Agêntico no Pack `github` e Dogfooding dos Workflows
+
+- Date: 2026-12-21
+- Status: Accepted
+
+## Context
+
+Com base na pesquisa primária **FinOps de CI/CD Agêntico (2026)**, o consumo de GitHub Actions em contas Free (`$12`/mês) e Pro/Team (`$18`/mês) divide um crédito compartilhado com Copilot Code Review e Cloud Sandboxes, sob cobrança arredondada para cima em blocos de `ceil(1 min)` por job. Nesse cenário, erros recorrentes de configuração em workflows — gatilhos `push` amplos duplicando `pull_request`, ausência de `concurrency` cancelável, caches não podados, retenção ilimitada de artefatos, micro-jobs sem fronteira real de execução, crons em minuto redondo, runners `ubuntu-latest`/`windows-`/`macos-` desnecessários, ausência de `timeout-minutes` e *path filtering* que cria *bypass* em *required checks* — geram desperdício financeiro e risco operacional.
+
+Este ADR complementa [ADR-0052](0052-post-audit-hardening-controls.md) (que instituiu o gate `github-workflows-lint` em `harness/packs/github/scripts/check_github_workflows.py` com 5 regras determinísticas de segurança) e [ADR-0055](0055-ci-finops-single-source-gate-and-pr-schedule.md) (que consolidou o gate fonte único em `.github/workflows/sync-mirrors.yml`). A evolução precisa manter 100% de compatibilidade `stdlib-only` (sem `PyYAML`), preservar integralmente as 5 regras de segurança existentes, evitar quebrar repositórios legados na adoção inicial e não alterar a baseline de integridade nesta entrega.
+
+## Decision
+
+1. **D1 — Matriz de severidades, isenções e `--strict-finops` em `harness/packs/github/scripts/check_github_workflows.py`:**
+   - Preservar integralmente as `5` regras de segurança existentes (`no-tab`, `unpinned-action`, `permissions-write-all`, `missing-permissions`, `checkout-persist-credentials`) com severidade `error`.
+   - Adicionar as regras `FINOPS-001`..`FINOPS-010`, ignorando conteúdo dentro de *block scalars* (`|`, `>`, `|-`, `>-`) para disparo de violações (coletando `run:` apenas em memória para isenções) e aceitando supressão auditável `# workflow-lint: allow <regra> - <motivo>` case-insensitive com motivo de `>= 3` caracteres:
+     - `FINOPS-001` (`error`): `push` amplo ou redundante junto a `pull_request` (isento com `on.push.tags` ou `on.push.branches` restrito a `main`, `master`, `release/*`, `release/**`, `hotfix/*`).
+     - `FINOPS-002` (`error` em `pull_request` puro / `warning` em gatilho misto): ausência de `concurrency` cancelável (isento com `environment:`, `workflow_call` sem `pull_request`, ou `concurrency` com `cancel-in-progress` diferente de `false` no topo ou em todos os jobs executáveis).
+     - `FINOPS-003` (`warning`): higiene de cache em `astral-sh/setup-uv` e setup de pacotes (`setup-uv` isento com `enable-cache: auto`/`true` e `prune-cache: true` (ou `enable-cache: false` em job de publicação com `id-token: write`); `setup-node` isento na raiz, com `package-manager-cache: false`, ou em job de publicação com `id-token: write`).
+     - `FINOPS-004` (`error`): workflow de deploy/release/infra (`deploy`, `release`, `cloudrun`, `firebase` ou `terraform-apply` no nome do arquivo, `name:` ou ID de job) em `on.push` sem filtro de caminhos ou detecção de mudanças (isento sem `on.push`, com `on.push.tags`, com `on.push.paths`/`paths-ignore`, ou step com `id: changes`/`filter`, `paths-filter` ou `git diff`).
+     - `FINOPS-005` (`warning`): `>= 3` micro-jobs elegíveis no mesmo `(runs-on, permissions)` sem fronteira real de execução (isentos `ubuntu-slim`, `strategy.matrix`, `services:`, `environment:`, `uses:` reusable, `permissions:` distintas, job com `> 4` steps ou cadeia `needs:` entre jobs elegíveis do mesmo grupo).
+     - `FINOPS-006` (`error` sem `retention-days`, com valor inválido ou acima do teto; `warning` para artefato de diagnóstico sem `if: failure()`): retenção de `actions/upload-artifact` (isento para `actions/download-artifact` no mesmo workflow com `<= 2` dias, `release`/`tags` sem `pull_request` com `<= 30` dias e valor dinâmico).
+     - `FINOPS-007` (`warning`): `schedule` `cron` em minutos de pico (`0`, `00` ou `*/60`).
+     - `FINOPS-008` (`error` para `windows-`/`macos-`; `warning` para `-latest`): seleção de runner sem versão fixa ou com SKU oneroso (isento com expressão dinâmica ou supressão justificada em matriz cross-OS).
+     - `FINOPS-009` (`warning` por padrão, `error` sob `--strict-finops`): job sem `timeout-minutes` explícito (isentos `ubuntu-slim` e jobs chamadores com `uses:` sem `runs-on:`).
+     - `FINOPS-010` (`warning` por padrão, `error` sob `--strict-finops`): `on.pull_request.paths` ou `paths-ignore` em workflows de CI/gate/teste/lint (isentos workflows cujo nome de arquivo ou `name:` não contenha `ci`, `gate`, `test`, `tests` ou `lint`).
+   - Adotar código de saída `0` quando houver apenas `warning` no modo padrão e `1` quando houver qualquer `error` ou qualquer `warning` sob `--strict-finops`, preservando compatibilidade com projetos legados e os fixtures válidos existentes em `tests/harness/test_pack_github.py`.
+2. **D2 — Escopo da isenção de branches protegidas em `FINOPS-001`:**
+   - Isentar `on.push.branches` restrito a `main`, `master`, `release/*`, `release/**` e `hotfix/*`, além de `on.push.tags`, para evitar falsos positivos multi-repositório em workflows pós-merge (como espelhamento e publicação). A proibição de `push` em `main` no `ci.yml` em repositórios com fluxo exclusivo via PR permanece orientada na skill `pipeline-ci-cd`.
+3. **D3 — Manutenção da versão `v0.13.0` sem alterar baseline de integridade:**
+   - Manter a versão vigente da `main` (`v0.13.0`) nesta entrega sem editar `scripts/harness/doctor.py` nem `harness/baseline.json`, usando commits `chore:`/`docs:`/`test:` e deixando o bump SemVer para PR de release dedicado.
+4. **D4 — Preservação de runtime `stdlib-only`:**
+   - Manter `harness/packs/github/scripts/check_github_workflows.py` 100% `stdlib-only` (sem `PyYAML`), preservando a política de runtime sem dependências externas definida no repositório.
+5. **D5 — Dogfooding nos workflows do repositório:**
+   - Atualizar `.github/workflows/ci.yml`, `.github/workflows/sync-mirrors.yml`, `.github/workflows/sync-claude.yml` e `.github/workflows/sync-openbot.yml` de `runs-on: ubuntu-latest` para `runs-on: ubuntu-24.04` e adicionar `prune-cache: true` no `with:` de `astral-sh/setup-uv`, mantendo `enable-cache: true` (exigido por `tests/harness/test_workflows.py`, `tests/harness/test_export_claude.py` e `tests/harness/test_export_openbot.py`), o pinning SHA-40, `persist-credentials: false`, `permissions: contents: read`, `concurrency` e `timeout-minutes: 20`.
+   - Não migrar `verify.py` para `ubuntu-slim`, porque `1` vCPU poderia alongar a execução de `pytest` + `pyright` e cruzar fronteiras de `ceil(1 min)`.
+6. **Diretrizes na skill `pipeline-ci-cd` e no subagente `github-architect`:**
+   - Documentar em `plugin/skills/pipeline-ci-cd/SKILL.md` a seção FinOps de CI/CD Agêntico (2026): crédito compartilhado e `ceil(1 min)`, escolha de SKUs (`ubuntu-slim`, `ubuntu-24.04`, `ubuntu-24.04-arm`), topologias `P1` vs. `P2b` e anti-micro-job, fronteira local vs. CI server-side, *path filtering* anti-bypass (`actor.endswith("[bot]")` e `git diff` seguro), higiene de cache/artefatos/egress Docker (incluindo offload ao Cloud Build) e monitoramento via API `2026-03-10`.
+   - Atualizar `plugin/agents/github-architect.md` com os invariantes FinOps 2026, o checklist dos `6` vetores operacionais fora de YAML offline e a seção obrigatória `## Orçamento Estimado por PR` no template de parecer.
+
+## Consequences
+
+- **Benefícios:** o pack `github` passa a detectar de forma determinística e offline tanto falhas de segurança (`5` regras) quanto antipadrões FinOps (`FINOPS-001`..`FINOPS-010`), permitindo adoção gradual sem ruptura via `warning` padrão e verificação estrita via `--strict-finops`; os 4 workflows do próprio repositório passam limpos sob `--strict-finops` e a cobertura é garantida por `tests/harness/test_pack_github.py`, `tests/harness/test_rule_content.py`, `tests/harness/test_workflows.py`, `tests/harness/test_export_claude.py` e `tests/harness/test_export_openbot.py`.
+- **Trade-offs aceitos:** a inspeção linear offline sem `PyYAML` trata âncoras/aliases YAML complexos de forma segura (sem traceback), mas não substitui `actionlint` nem parser YAML AST completo; da mesma forma, o scanner estático não substitui a auditoria mensal em runtime dos `6` vetores operacionais (egress Docker de registry/cache, *cache thrashing* / colisões de `scope=`, paridade `linux/amd64`, disputa de crédito `$12`/`$18`, taxa de cancelamento e billing via API, e perfilamento de steps na fronteira `ceil(1 min)`).
+- **Proibições:** é proibido adicionar `PyYAML` ou bibliotecas externas ao scanner, enfraquecer as 5 regras de segurança originais, aceitar `# workflow-lint: allow` sem motivo justificativo (`>= 3` caracteres), reintroduzir `ubuntu-latest` ou remover `enable-cache: true` e `prune-cache: true` nos 4 workflows do repositório.

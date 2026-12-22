@@ -1746,3 +1746,82 @@ def test_frontend_visual_craft_skill_structure_and_pillars() -> None:
         lowered = content.lower()
         found = [term for term in forbidden if term in lowered]
         assert found == [], f"{label} contains forbidden export terms: {found}"
+
+
+def test_pipeline_ci_cd_covers_finops_2026() -> None:
+    """Requisitos 1.1 a 1.5 e 5.2: pipeline-ci-cd cobre FinOps de CI/CD Agêntico (2026)."""
+    text = (PLUGIN / "skills" / "pipeline-ci-cd" / "SKILL.md").read_text(encoding="utf-8")
+    required = (
+        "$12",
+        "$18",
+        "UTC",
+        "Copilot Code Review",
+        "Cloud Sandboxes",
+        "ceil(1 min)",
+        "ubuntu-slim",
+        "$0,002/min",
+        "15 min",
+        "ubuntu-24.04",
+        "$0,006/min",
+        "ubuntu-24.04-arm",
+        "$0,005/min",
+        "linux/amd64",
+        "Cloud Run",
+        "P1",
+        "P2b",
+        "if: always()",
+        "on.pull_request.paths",
+        "required_checks",
+        "push/main",
+        'actor.endswith("[bot]")',
+        "is_full=true",
+        "git -c core.quotePath=false diff --no-renames -z --name-only",
+        "fetch-depth: 2",
+        "HEAD^1 HEAD",
+        "fail-open",
+        "enable-cache: auto",
+        "prune-cache: true",
+        "package-manager-cache: false",
+        "retention-days: 3",
+        "if: failure()",
+        "$0,25/GB-mês",
+        "type=gha",
+        "scope=",
+        "Cloud Build",
+        "2.500",
+        "e2-standard-2",
+        "$0,00/GiB",
+        "2026-03-10",
+        "/settings/billing/usage",
+        "/actions/cache/usage",
+    )
+    assert missing_terms(text, required) == [], "pipeline-ci-cd/SKILL.md missing FinOps 2026 terms"
+    assert "{{" not in text, "pipeline-ci-cd/SKILL.md must not contain literal `{{`"
+
+
+def test_github_architect_covers_finops_2026() -> None:
+    """Requisitos 2.1 a 2.3 e 5.2: github-architect cobre FinOps 2026 e orçamento por PR."""
+    text = (PLUGIN / "agents" / "github-architect.md").read_text(encoding="utf-8")
+    required = (
+        "ubuntu-slim",
+        "ubuntu-24.04",
+        "ubuntu-24.04-arm",
+        "ceil(1 min)",
+        "P1",
+        "P2b",
+        "on.pull_request.paths",
+        "push/main",
+        'actor.endswith("[bot]")',
+        "git -c core.quotePath=false diff --no-renames -z --name-only",
+        "prune-cache: true",
+        "retention-days: 3",
+        "Cloud Build",
+        "linux/amd64",
+        "scope=",
+        "Orçamento Estimado por PR",
+        "min faturados",
+        "runner SKU",
+        "duplicação",
+    )
+    assert missing_terms(text, required) == [], "github-architect.md missing FinOps 2026 terms"
+    assert "{{" not in text, "github-architect.md must not contain literal `{{`"

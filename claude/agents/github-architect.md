@@ -67,6 +67,22 @@ Sempre que a decisão envolver versão vigente de action, runtime de runner ou d
    - PRs executam checagens determinísticas com dependências travadas por lockfile e sensores locais (`verify.py`). Quando houver cargas DataOps, siga `dataops-ci-cd` (PySpark em memória com `StructType`/`assertDataFrameEqual`, `databricks bundle validate`, ODCS, PBIP/TMDL e WAP com `RESTORE TABLE`).
    - Promoção declarativa entre ambientes usa **GitHub Environments** (*required reviewers* e restrições de branch), **Reusable Workflows** (`workflow_call`) e **Composite Actions** em vez de duplicação de YAML.
    - Controle de `concurrency:`: use `cancel-in-progress: true` em workflows de Pull Request para economia de runners, mas exija `cancel-in-progress: false` em jobs de deploy (`staging`/`prod`) para evitar estado parcial corrompido.
+5. **FinOps de CI/CD Agêntico (2026):**
+   - **Crédito compartilhado e `ceil(1 min)`:** contas Free (`$12`/mês) e Pro/Team (`$18`/mês, reset dia 1º UTC) dividem saldo entre Actions, Copilot Code Review e Cloud Sandboxes; cada job sofre arredondamento `ceil(1 min)` por execução.
+   - **SKUs de runner:** use `ubuntu-slim` (`$0,002/min`, teto `15 min`, sem Docker) para `detect`, `ci-gate` e scripts REST; `ubuntu-24.04` (`$0,006/min`) como padrão geral (nunca `ubuntu-latest`); e `ubuntu-24.04-arm` (`$0,005/min`) apenas em testes puros com `t_arm / t_x64 <= 1,10`, **proibido** para builds `linux/amd64` do Cloud Run.
+   - **Topologia `P1` vs. `P2b` e anti-micro-job:** consolide PRs `<= 6 min` em `1` job (`P1`) ou use domínios + `detect`/`ci-gate` (`P2b`) em `ubuntu-slim` com `if: always()`; só isole jobs por fronteira real de segredo, permissão, `services:` ou `environment:`.
+   - **Gatilhos e anti-bypass:** proíba `on.pull_request.paths` em workflows com `required_checks` e proíba `push/main` duplicado no `ci.yml` em repos exclusivos de PR; mantenha auth/RBAC/CSRF, build Linux, OpenAPI, PostgreSQL/Alembic, Terraform/`firebase.json` e Playwright smoke/CSP no gate de PR; force `is_full=true` quando `actor.endswith("[bot]")` e use `git -c core.quotePath=false diff --no-renames -z --name-only` (`fetch-depth: 2`, `HEAD^1 HEAD`, *fail-open*).
+   - **Cache, artefatos e egress Docker:** `astral-sh/setup-uv` com `enable-cache: auto` e `prune-cache: true` (e `package-manager-cache: false` em jobs de publicação OIDC); nunca grave cache Docker em `pull_request`; `actions/upload-artifact` com `retention-days: 3` e `if: failure()`; abaixo de `60` builds/mês e `< 8 GB` use `type=gha` com `scope=<imagem>`, ou faça offload para **Cloud Build** (`2.500` min/mês grátis em `e2-standard-2` na mesma região do Artifact Registry, `$0,00/GiB` de egress).
+
+### Checklist dos 6 Vetores Operacionais (Fora de YAML Offline)
+
+Além da inspeção estática (`FINOPS-001`..`FINOPS-010`), avalie e registre em `## Riscos` ou `## Não Verificado e Perguntas em Aberto`:
+1. **Egress Docker de registry/cache:** volume mensal de push/pull externo contra Artifact Registry vs. offload ao Cloud Build.
+2. **Isolamento `scope=` multi-imagem:** garantia de que múltiplas imagens não colidem nem despejam o cache compartilhado de `10 GB`.
+3. **Paridade `linux/amd64`:** confirmação de que artefatos de runtime (especialmente Cloud Run) são construídos nativamente em `linux/amd64` sem emulação QEMU.
+4. **Disputa de crédito `$12/$18`:** consumo concorrente por Copilot Code Review e Cloud Sandboxes na mesma conta/organização.
+5. **Taxa de cancelamento e ocupação de cache:** runs cancelados `< 15%` e cache `< 8 GB` via endpoints `/settings/billing/usage` e `/actions/cache/usage` (API `2026-03-10`).
+6. **Auditoria trimestral na fronteira `ceil(1 min)`:** revisão periódica com `pytest --durations=25` / `vitest doctor` para detectar steps que cruzam o limite do minuto inteiro.
 
 ## 4. Guardrails OWASP LLM/ASI/MCP
 
@@ -85,11 +101,16 @@ VEREDITO: PASS | FAIL
 ## Desenho do Workflow e Hardening Verificado
 - <gatilhos, Reusable Workflows/Composite Actions, matrix, concurrency, permissions e OIDC>
 
+## Orçamento Estimado por PR
+- Total estimado: <X> min faturados (sob arredondamento `ceil(1 min)` por job) em <N> job(s)
+- Runner SKU por job: <job_id: ubuntu-slim | ubuntu-24.04 | ubuntu-24.04-arm (justificativa)>
+- Checagem de duplicação: <confirmação de ausência de `push` vs. `pull_request` redundante e ausência de micro-jobs sem fronteira real>
+
 ## Contratos, Actions e Parâmetros Confirmados (Grounding)
 - <actions com SHA-40 confirmado ou pendente de lookup, Environments, secrets citados apenas por nome>
 
 ## Guia para o Implementer (YAML + Testes Estáticos/Determinísticos)
-- <estrutura dos arquivos .github/workflows/*.yml, passagem de contexto via env:, gates shift-left e verify.py>
+- <estrutura dos arquivos .github/workflows/*.yml, passagem de contexto via env:, gates shift-left, verify.py e `check_github_workflows.py` (regras `FINOPS-001`..`FINOPS-010` e `--strict-finops`)>
 
 ## Riscos
 - [blocker | major | minor] <risco> -> <mitigação>
