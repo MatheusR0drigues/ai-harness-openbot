@@ -73,3 +73,10 @@ Vale para qualquer mudança visual ou estrutural de HTML, CSS ou componentes de 
 
 - Em Tailwind v4, envolva classes utilitárias ou componentes CSS customizados em `@layer components` para preservar a cascata sobre utilitários sem conflito de especificidade.
 - Execute smoke visual ao menos nos viewports `1280x800` (desktop) e `390x844` (mobile), verificando ausência de clipping em textos/controles, `overflow` horizontal indesejado e comportamento estável de *Scroll Anchoring* durante atualizações dinâmicas.
+
+## Acabamento visual e higiene de interface
+
+- Para direção visual completa (composição por formato, tipografia, paleta, motion/copy, mídia própria e crítica visual), consulte a skill `frontend-visual-craft`.
+- Proibido `transition: all` e `transition-all`: nomeie propriedades CSS explícitas (`transform`, `opacity`) e respeite `prefers-reduced-motion`.
+- Proibidos ornamentos não-interativos (chips, badges ou tags decorativos, cards aninhados e *eyebrows* `ALL CAPS`).
+- Proibidos banners hero `100vh` em formatos de workspace ou conteúdo (dashboards, consoles analíticos, documentação, blogs e utilitários).

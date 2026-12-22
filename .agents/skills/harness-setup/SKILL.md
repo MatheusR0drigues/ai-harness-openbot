@@ -47,7 +47,7 @@ Nem todo repositório precisa da mesma burocracia. Avalie **4 sinais objetivos**
 | :--- | :--- | :--- |
 | `python` | Código Python | `ruff`, `pyright` em modo strict, `pytest`, auditoria de dependências, determinismo de testes, verificação de comentários e regras contra `eval`, `exec`, `pickle` e `verify=False` |
 | `node` | Código JavaScript ou TypeScript | Lint, checagem de tipos, testes e auditoria de dependências |
-| `web-ui` | Interfaces web | Regra de UI com tokens DTCG, contraste WCAG 2.2 AA (`4.5:1` / `3:1`), paleta acessível, Core Web Vitals e 2 skills (`dtcg-design-tokens`, `dataviz-accessibility-darkmode`) |
+| `web-ui` | Interfaces web | Regra de UI com tokens DTCG, contraste WCAG 2.2 AA (`4.5:1` / `3:1`), paleta acessível, Core Web Vitals e 3 skills (`dtcg-design-tokens`, `dataviz-accessibility-darkmode`, `frontend-visual-craft`) |
 | `web-bff` | BFF e sessões OAuth/OIDC web | Regra BFF (`web-bff.md`) com cookies `__Host-`, `HttpOnly; Secure; SameSite=Lax`, CSRF, proibição de tokens em `localStorage` e 2 skills (`modular-monolith-bff`, `auth-bff-oauth`) |
 | `research-guard` | Pesquisa com fontes restritas | Regra de pesquisa (`research-policy.md`) que limita busca e leitura web às fontes aprovadas em `docs/links.txt` (sem skills acopladas; combine com `vault-graph-rag` via `--skills` se necessário) |
 | `data-engineering` | Pipelines PySpark / SQL / Delta | Regra de dados (invariante `entrada == limpos + quarentena`, lógica `NULL`), gate AST `spark-antipatterns`, agente `databricks-architect` e 2 skills (`medallion-lakeflow`, `spark-delta-optimization`) |

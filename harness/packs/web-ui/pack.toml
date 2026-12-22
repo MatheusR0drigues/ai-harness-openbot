@@ -10,4 +10,5 @@ rules = ["rules/ui_ux_design.md"]
 skills = [
   "dtcg-design-tokens",
   "dataviz-accessibility-darkmode",
+  "frontend-visual-craft",
 ]

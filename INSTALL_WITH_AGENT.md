@@ -15,6 +15,6 @@ Instale e configure o ai-harness neste repositório a partir de /data/OpenBot/Sh
 ## Fluxo Determinístico
 
 1. Inspecione o alvo com `/data/OpenBot/Shared/ai-harness-openbot/scripts/harness/cli.py init --recommend --target <repo> --json`.
-2. Consulte os `3` perfis, `15` packs e `44` skills em [docs/CATALOG.md](docs/CATALOG.md) e simule com `--dry-run`.
+2. Consulte os `3` perfis, `15` packs e `45` skills em [docs/CATALOG.md](docs/CATALOG.md) e simule com `--dry-run`.
 3. Aplique `cli.py init` (use `--sync-config` apenas para atualizar `[project].profile`, `[packs].enabled` e `[skills].enabled` em um `harness.toml` existente preservando comentários).
 4. Especialize `AGENTS.md`, `.agents/rules/{product,tech,structure}.md` e `.github/workflows/harness-verify.yml`, validando com `python scripts/harness/doctor.py` e `python scripts/harness/verify.py`.

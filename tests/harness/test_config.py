@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import check_structure
 import config
 import pytest
 from config import ConfigError, Gate
@@ -571,7 +572,7 @@ def test_load_pack_requires_list_of_strings_for_skills_and_agents(
         (
             "web-ui",
             (),
-            ("dtcg-design-tokens", "dataviz-accessibility-darkmode"),
+            ("dtcg-design-tokens", "dataviz-accessibility-darkmode", "frontend-visual-craft"),
         ),
         (
             "web-bff",
@@ -839,23 +840,31 @@ def test_load_catalog_validates_canonical_manifest() -> None:
     assert set(catalog.packs) == config.SUPPORTED_PACKS
 
     skill_dirs = {p.name for p in (config.REPO_ROOT / "plugin" / "skills").iterdir() if p.is_dir()}
-    assert len(skill_dirs) == 44
+    assert len(skill_dirs) == 45
     assert set(catalog.skills) == skill_dirs
 
     core_skills = {k for k, v in catalog.skills.items() if v.regime == "core"}
-    assert core_skills == {
-        "spec-fast-track",
-        "spec-driven",
-        "review",
-        "fix-bug",
-        "write-tests",
-        "git-worktree-flow",
-    }
+    assert core_skills == check_structure.CORE_SKILL_NAMES
+    assert len(core_skills) == 6
     assert catalog.skills["harness-setup"].regime == "meta"
     assert catalog.skills["dataops-ci-cd"].regime == "standalone"
     assert catalog.skills["pr-via-rest-api"].regime == "standalone"
     assert catalog.skills["responsible-scraping"].regime == "standalone"
     assert "mcp-governance" in catalog.skills["chatbot-protocols-hitl"].requires_skills
+
+    fvc = catalog.skills["frontend-visual-craft"]
+    assert fvc.regime == "constellation"
+    assert fvc.min_profile == 2
+    assert fvc.group == "web-ui"
+    assert set(fvc.composes_with) >= {
+        "dtcg-design-tokens",
+        "dataviz-accessibility-darkmode",
+        "verify-app",
+        "playwright-edge-synthetic",
+    }
+    assert fvc.tags
+    assert "frontend-visual-craft" in catalog.skills["dtcg-design-tokens"].composes_with
+    assert "frontend-visual-craft" in catalog.skills["dataviz-accessibility-darkmode"].composes_with
 
 
 @pytest.mark.parametrize(

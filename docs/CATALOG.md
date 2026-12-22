@@ -25,7 +25,7 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 | :--- | :--- | :--- | :--- | :--- |
 | `python` | `python.md` | — | — | Gates: `py-format`, `py-lint`, `py-types`, `py-tests`, `py-audit`, `py-determinism`, `py-comments`. |
 | `node` | `node.md` | — | — | Gates: `node-lint`, `node-types`, `node-tests`, `node-audit`. |
-| `web-ui` | `ui_ux_design.md` | `dtcg-design-tokens`, `dataviz-accessibility-darkmode` | — | Sem gates; tokens DTCG OKLCH, contraste WCAG 2.2 AA e Core Web Vitals. |
+| `web-ui` | `ui_ux_design.md` | `dtcg-design-tokens`, `dataviz-accessibility-darkmode`, `frontend-visual-craft` | — | Sem gates; tokens DTCG OKLCH, contraste WCAG 2.2 AA e Core Web Vitals. |
 | `web-bff` | `web-bff.md` | `modular-monolith-bff`, `auth-bff-oauth` | — | Sem gates; fronteira BFF, OAuth/OIDC com cookies `__Host-`, CSRF e monólito modular. |
 | `terraform` | `terraform.md` | `terraform-iac` | — | Gate: `terraform-sanity`; hook `PreToolUse` (`terraform_guard.py`) agnóstico de nuvem. |
 | `azure-cloud` | — | `entra-fabric-oidc` | `azure-architect` | Sem gates; arquitetura Azure, Entra ID e Microsoft Fabric com identidade federada OIDC. |
@@ -56,7 +56,7 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 
 ---
 
-## Skills do Catálogo (`44` em `plugin/skills/`)
+## Skills do Catálogo (`45` em `plugin/skills/`)
 
 ### Regime `core` (`6` universais)
 
@@ -77,12 +77,13 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 | `pr-impact-analysis` | `profile` | `2` | `review`, `spec-driven` | Análise de raio de impacto, contratos quebrados e riscos operacionais. |
 | `create-specialist` | `profile` | `3` | `repo-map`, `mcp-governance` | Criação padronizada de subagentes especialistas somente leitura (`<dominio>-architect`). |
 
-### Regime `constellation` (`21`, vinculadas a packs)
+### Regime `constellation` (`22`, vinculadas a packs)
 
 | Skill | Regime | `min_profile` | `group` | `requires_skills` | Compõe com | Propósito |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `dtcg-design-tokens` | `constellation` | `2` | `web-ui` | — | `dataviz-accessibility-darkmode`, `verify-app` | Design Tokens W3C DTCG em 3 camadas com espaço OKLCH e SemVer. |
-| `dataviz-accessibility-darkmode` | `constellation` | `2` | `web-ui` | — | `dtcg-design-tokens`, `powerbi-pbip-tmdl`, `verify-app` | Visualização acessível (Okabe-Ito, Viridis) e Dark Mode WCAG 2.2 AA. |
+| `dtcg-design-tokens` | `constellation` | `2` | `web-ui` | — | `dataviz-accessibility-darkmode`, `frontend-visual-craft`, `verify-app` | Design Tokens W3C DTCG em 3 camadas com espaço OKLCH e SemVer. |
+| `dataviz-accessibility-darkmode` | `constellation` | `2` | `web-ui` | — | `dtcg-design-tokens`, `frontend-visual-craft`, `powerbi-pbip-tmdl`, `verify-app` | Visualização acessível (Okabe-Ito, Viridis) e Dark Mode WCAG 2.2 AA. |
+| `frontend-visual-craft` | `constellation` | `2` | `web-ui` | — | `dtcg-design-tokens`, `dataviz-accessibility-darkmode`, `verify-app`, `playwright-edge-synthetic` | Composição visual em 6 pilares, tipografia fluida, corte de ornamentos, motion/copy e crítica visual em browser real. |
 | `modular-monolith-bff` | `constellation` | `2` | `web-bff` | — | `auth-bff-oauth`, `resilience-patterns`, `verify-app` | Fronteiras de monólito modular, contratos tipados, cursor e TanStack Query. |
 | `auth-bff-oauth` | `constellation` | `2` | `web-bff` | — | `modular-monolith-bff`, `verify-app` | Autenticação BFF OAuth 2.1 + PKCE, cookies `__Host-`, CSRF e rotação de refresh token. |
 | `terraform-iac` | `constellation` | `2` | `terraform` | — | `entra-fabric-oidc`, `pipeline-ci-cd` | Terraform seguro com state remoto, OIDC/WIF, `ephemeral`/`*_wo` e segregação Plan/Apply. |

@@ -8,6 +8,7 @@ Terms are matched case-insensitively.
 import re
 from pathlib import Path
 
+import check_structure
 import config
 import pytest
 
@@ -143,6 +144,7 @@ SKILLS = (
     "conventional-commits-pr",
     "changelog-patch-notes",
     "product-video-tutorial",
+    "frontend-visual-craft",
 )
 SUBAGENTS = (
     "researcher",
@@ -1656,3 +1658,91 @@ def test_git_worktree_flow_documents_coordinated_pr_closeout() -> None:
     assert missing_terms(text, required) == [], (
         "git-worktree-flow/SKILL.md missing coordinated PR closeout terms"
     )
+
+
+def test_frontend_visual_craft_skill_structure_and_pillars() -> None:
+    """Requisitos 1.1, 2.1-2.3, 3.1-3.5 e 5.3: estrutura, 6 pilares, seguranca e zero vazamentos."""
+    skill_dir = PLUGIN / "skills" / "frontend-visual-craft"
+    skill_path = skill_dir / "SKILL.md"
+    assert skill_path.is_file(), "missing plugin/skills/frontend-visual-craft/SKILL.md"
+    assert list(skill_dir.rglob("*.py")) == []
+
+    text = skill_path.read_text(encoding="utf-8")
+    meta = check_structure.parse_front_matter(text)
+    assert meta is not None, "missing YAML frontmatter in frontend-visual-craft/SKILL.md"
+    assert check_structure.yaml_problems(text) == []
+    assert meta.get("name") == "frontend-visual-craft"
+    description = meta.get("description", "")
+    assert 30 <= len(description) <= 1024
+    assert "../" not in text
+
+    required_terms = (
+        "100vh",
+        "50/50",
+        "25",
+        "tabular-nums",
+        "65ch",
+        "13px",
+        "0.8125rem",
+        "sentence case",
+        "clamp(",
+        "calc(",
+        "rem",
+        "vw",
+        "ALL CAPS",
+        "eyebrow",
+        "chips",
+        "badges",
+        "cards aninhados",
+        "<select>",
+        "1px",
+        "[01/04]",
+        "LIVE",
+        "SCROLL",
+        "terracota",
+        "roxo neon",
+        "oklch",
+        "4.5:1",
+        "3:1",
+        "#000000",
+        "#FFFFFF",
+        "transition: all",
+        "transition-all",
+        "140ms",
+        "240ms",
+        "cubic-bezier(0.22, 1, 0.36, 1)",
+        "transform",
+        "opacity",
+        "clip-path",
+        "prefers-reduced-motion",
+        "<br><em>",
+        "seamless",
+        "16:9",
+        "4:5",
+        "3:2",
+        "1:1",
+        "SVG",
+        "Canvas",
+        "1280x800",
+        "390x844",
+        "verify-app",
+        "Control-Glass",
+        "playwright-edge-synthetic",
+        "LLM01",
+        "LLM02",
+    )
+    assert missing_terms(text, required_terms) == [], (
+        "frontend-visual-craft/SKILL.md missing required pillar terms"
+    )
+
+    ui_rule_text = (ROOT / "harness" / "packs" / "web-ui" / "rules" / "ui_ux_design.md").read_text(
+        encoding="utf-8"
+    )
+    forbidden = ("antigravity", ".gemini", "send_message", "flash_lite")
+    for label, content in (
+        ("frontend-visual-craft/SKILL.md", text),
+        ("ui_ux_design.md", ui_rule_text),
+    ):
+        lowered = content.lower()
+        found = [term for term in forbidden if term in lowered]
+        assert found == [], f"{label} contains forbidden export terms: {found}"

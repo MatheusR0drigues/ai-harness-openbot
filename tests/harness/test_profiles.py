@@ -359,10 +359,66 @@ def test_pack_gate_names_do_not_collide_with_repository_gates() -> None:
     assert len(names) == len(set(names))
 
 
+def test_web_ui_rule_preserves_all_floors_and_adds_visual_craft_bridge() -> None:
+    path = PACKS_DIR / "web-ui" / "rules" / "ui_ux_design.md"
+    text = path.read_text(encoding="utf-8")
+    fields, problems = frontmatter(text)
+
+    assert problems == []
+    assert len(path.read_bytes()) < MAX_RULE_BYTES
+    assert fields["trigger"] == "glob"
+    assert fields["globs"] == "**/*.html, **/*.css, **/*.tsx, **/*.jsx, **/*.vue"
+
+    required_floors_and_bridge = (
+        "24x24",
+        "4.5:1",
+        "3:1",
+        ":focus-visible",
+        "prefers-reduced-motion",
+        "clamp(",
+        "calc(",
+        'loading="lazy"',
+        'fetchpriority="high"',
+        "WebP",
+        "AVIF",
+        "<picture>",
+        "aspect-ratio",
+        "font-display: swap",
+        "$value",
+        "$type",
+        "$description",
+        "oklch",
+        "Okabe-Ito",
+        "Viridis",
+        "Cividis",
+        "APCA",
+        "#000000",
+        "#FFFFFF",
+        "@layer components",
+        "1280x800",
+        "390x844",
+        "frontend-visual-craft",
+        "transition: all",
+        "transition-all",
+        "100vh",
+        "chips",
+        "badges",
+        "cards aninhados",
+        "ALL CAPS",
+    )
+    lowered = text.lower()
+    missing = [term for term in required_floors_and_bridge if term.lower() not in lowered]
+    assert missing == [], f"ui_ux_design.md missing floors or bridge terms: {missing}"
+
+
 def test_factored_pack_boundaries_and_cohesion() -> None:
     web_ui = load("web-ui")
     assert web_ui.rules == ("rules/ui_ux_design.md",)
-    assert web_ui.skills == ("dtcg-design-tokens", "dataviz-accessibility-darkmode")
+    assert web_ui.skills == (
+        "dtcg-design-tokens",
+        "dataviz-accessibility-darkmode",
+        "frontend-visual-craft",
+    )
     assert "__Host-" not in (PACKS_DIR / "web-ui" / "rules" / "ui_ux_design.md").read_text(
         encoding="utf-8"
     )
