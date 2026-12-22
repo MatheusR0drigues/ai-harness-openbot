@@ -1,6 +1,6 @@
 ---
 name: pipeline-ci-cd
-description: "CI/CD universal e seguro no GitHub Actions: federação OIDC sem chaves estáticas, Actions fixadas por SHA de 40 caracteres, prevenção de script injection, concurrency, Environments e Reusable Workflows."
+description: "CI/CD universal e seguro no GitHub Actions: federação OIDC sem chaves estáticas, Actions fixadas por SHA de 40 caracteres, prevenção de script injection, concurrency, Environments, Reusable Workflows e FinOps 2026. Use ao criar ou revisar workflows .github/workflows/ e composite actions. Não use para pipelines exclusivos de DataOps/DABs (use dataops-ci-cd) ou Terraform puro (use terraform-iac)."
 ---
 
 # CI/CD Universal e Supply Chain Security no GitHub Actions
@@ -88,3 +88,8 @@ O harness local (`verify.py --fast`) é **camada de aceleração** para o ciclo 
 - Consulte os endpoints vigentes na API versão `2026-03-10` (cabeçalho `X-GitHub-Api-Version: 2026-03-10`):
   - Consumo consolidado de billing: `GET /users/{u}/settings/billing/usage` (ou `/orgs/{o}/settings/billing/usage`).
   - Ocupação de cache do repositório: `GET /repos/{owner}/{repo}/actions/cache/usage`.
+
+### 6. Grounding MCP/CLI, Vetores Operacionais, Orçamento por PR e Release Notes
+
+- Use **GitHub MCP** (para lookup de SHA-40, Environments e Rulesets) e CLI `gh` sem nunca adivinhar hashes ou segredos, e valide workflows estaticamente com `check_github_workflows.py` (`FINOPS-001`..`FINOPS-010`, `--strict-finops`).
+- Consulte [FinOps 2026, Vetores Operacionais e Release Notes](references/finops-2026-and-releases.md) para o checklist dos `6` vetores operacionais (`< 15%` cancelados, `< 8 GB` cache, auditoria `pytest --durations=25`/`vitest doctor`), modelo de **Orçamento Estimado por PR**, canais oficiais (`docs.github.com`, `github.blog/changelog/label/github-actions/`, `actions/runner-images/releases`) e guardrails OWASP (`LLM01`, `ASI01`, `MCP03`, `LLM02`).

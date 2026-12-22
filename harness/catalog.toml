@@ -118,7 +118,7 @@ min_profile = 3
 composes_with = ["repo-map", "mcp-governance"]
 tags = ["agents", "specialist", "architecture"]
 
-# --- Constellation Skills (22) ---
+# --- Constellation Skills (24) ---
 
 [skills.dtcg-design-tokens]
 regime = "constellation"
@@ -171,8 +171,15 @@ tags = ["terraform", "iac", "state", "security"]
 regime = "constellation"
 min_profile = 2
 group = "azure-cloud"
-composes_with = ["terraform-iac", "pipeline-ci-cd"]
+composes_with = ["terraform-iac", "azure-terraform-waf", "pipeline-ci-cd"]
 tags = ["oidc", "entra-id", "fabric", "federated-identity"]
+
+[skills.azure-terraform-waf]
+regime = "constellation"
+min_profile = 2
+group = "azure-cloud"
+composes_with = ["entra-fabric-oidc", "terraform-iac", "pipeline-ci-cd", "mcp-governance"]
+tags = ["azure", "waf", "caf", "terraform", "avm", "key-vault", "private-endpoints"]
 
 [skills.medallion-lakeflow]
 regime = "constellation"
@@ -287,6 +294,13 @@ composes_with = [
   "ecosystem-delivery-orchestrator",
 ]
 tags = ["multi-repo", "handoff", "context-budget", "contracts"]
+
+[skills.anthropic-claude-api]
+regime = "constellation"
+min_profile = 2
+group = "ai-engineering"
+composes_with = ["mcp-governance", "secure-rag-design", "resilience-patterns"]
+tags = ["anthropic", "claude", "messages-api", "prompt-caching", "thinking", "tool-use"]
 
 # --- Standalone Skills (15) ---
 

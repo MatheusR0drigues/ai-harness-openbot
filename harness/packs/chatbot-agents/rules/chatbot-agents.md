@@ -38,3 +38,12 @@ Regras específicas do projeto para desenvolvimento de chatbots baseados em agen
 
 - **Métrica de produção:** meça **`pass^k`** (consistência em $k$ tentativas consecutivas, calculada tarefa a tarefa) e avalie primeiro o estado final no ambiente (*outcome*) antes da fluência textual ou trajetória.
 - **Telemetria OTel GenAI:** emita *spans* `invoke_agent`, `plan`, `chat` e `execute_tool` propagando W3C Trace Context em `_meta` nas chamadas MCP; converta incidentes de produção em testes de regressão no gate de CI.
+
+## Skills Relacionadas
+
+- Carregue `chatbot-context-memory` para KV-Cache, engenharia de contexto, Tool Search, Code Mode e memória em camadas CoALA/Dreaming.
+- Carregue `chatbot-agent-loop` para orquestração *workflow* vs. agente, handoffs tipados, *doom loops*, idempotência e roteamento em cascata.
+- Carregue `chatbot-protocols-hitl` para MCP `2026-07-28`, AG-UI/A2UI/A2A, isolamento CaMeL e HITL graduado por risco.
+- Carregue `chatbot-evals-llmops` para avaliação contínua (`pass^k`), evals em 4 camadas, observabilidade OTel GenAI e *eval harness*.
+- Carregue `mcp-governance` para auditoria OWASP `MCP03`/`MCP09`/`MCP10`, pinagem exata sem `@latest`/`npx -y` e higiene STDIO.
+- Carregue `secure-rag-design` para arquitetura RAG com *Authorization-First Retrieval*, proveniência e mitigação `LLM01`/`LLM02`/`LLM08`.

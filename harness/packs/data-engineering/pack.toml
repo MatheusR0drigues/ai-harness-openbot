@@ -2,7 +2,6 @@
 name = "data-engineering"
 description = "Pipelines Spark/Delta, Lakeflow/Medallion e deteccao de antipadroes PySpark."
 rules = ["rules/data-engineering.md"]
-agents = ["databricks-architect"]
 skills = [
   "medallion-lakeflow",
   "spark-delta-optimization",

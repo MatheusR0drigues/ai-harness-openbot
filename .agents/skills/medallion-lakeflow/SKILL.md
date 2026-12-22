@@ -1,6 +1,6 @@
 ---
 name: medallion-lakeflow
-description: "Arquitetura Medallion (Bronze, Silver, Gold) e pipelines Lakeflow com Expectations, quarentena segura, conservação de registros, lógica ternária de NULL e CDC/SCD Tipo 2."
+description: "Arquitetura Medallion (Bronze, Silver, Gold) e pipelines Lakeflow com Expectations, quarentena segura, conservação de registros, lógica ternária de NULL e CDC/SCD Tipo 2. Use ao projetar ou revisar pipelines Databricks/Spark em camadas e contratos Unity Catalog. Não use para otimização física de shuffle/Delta (use spark-delta-optimization) ou workflows CI/CD (use dataops-ci-cd)."
 ---
 
 # Arquitetura Medallion e Pipelines Lakeflow
@@ -34,3 +34,8 @@ Padrão operacional para construir pipelines de ingestão e refino em camadas (*
 
 - Prefira particionamento ou janelas `MERGE INTO` / `replaceWhere` por lote ou data de partição em vez de `INSERT` cego sem chave.
 - Separe configuração declarativa de pipeline (workflows/Lakeflow) da lógica pura de transformação para viabilizar testes unitários com DataFrames sintéticos em memória.
+
+## Grounding Databricks, Release Notes e Guardrails
+
+- Consulte o plugin oficial `databricks` (quando ativo) para sintaxe vigente de **Lakeflow Jobs**, **Spark Declarative Pipelines**, Serverless e **Lakebase**, e valide catálogos, schemas e linhagem via MCP (**Unity Catalog** e **SQL Warehouse**) sem inventar identificadores.
+- Para URLs oficiais (`docs.databricks.com`, `learn.microsoft.com`, `docs.delta.io`, `spark.apache.org`), canais de Release Notes (Platform, DBR e CLI) e guardrails OWASP (`LLM01`, `ASI01`, `MCP03`, `LLM02` com `dbutils.secrets`), leia [Referência Databricks, Lakeflow e Release Notes](references/databricks-grounding-and-releases.md).

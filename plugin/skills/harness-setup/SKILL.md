@@ -12,7 +12,7 @@ O código do harness permanece genérico; o projeto é especializado editando da
 O `cli.py init` opera em modo único **100% standalone**, projetando o kit localmente no repositório alvo **sem exigir plugin global pré-instalado** em `/data/OpenBot/Shared/ai-harness-openbot/`:
 
 - **Core Bundle (`kit-owned` em todo repositório):** `4` regras universais (`.agents/rules/{security,ai-security,behavior,testing}.md`), `5` subagentes core (`.agents/agents/{researcher,planner,implementer,code-reviewer,security-auditor}.md`) e `6` skills de workflow (`.agents/skills/{spec-fast-track,spec-driven,review,fix-bug,write-tests,git-worktree-flow}/`).
-- **Packs declarativos:** além de regras, gates e hooks, cada pack selecionado em `--packs` projeta suas `skills` e `agents` declarados em `pack.toml` (com deduplicação automática de skills compartilhadas).
+- **Packs declarativos:** além de regras, gates e hooks, cada pack selecionado em `--packs` projeta suas regras e `skills` declarados em `pack.toml` (e eventuais `agents` de packs customizados), com deduplicação automática de skills compartilhadas.
 
 ## Arquitetura de Memória em 3 Camadas (`Core`, `Scoped/Recall`, `Archival`)
 
@@ -50,14 +50,14 @@ Nem todo repositório precisa da mesma burocracia. Avalie **4 sinais objetivos**
 | `web-ui` | Interfaces web | Regra de UI com tokens DTCG, contraste WCAG 2.2 AA (`4.5:1` / `3:1`), paleta acessível, Core Web Vitals e 3 skills (`dtcg-design-tokens`, `dataviz-accessibility-darkmode`, `frontend-visual-craft`) |
 | `web-bff` | BFF e sessões OAuth/OIDC web | Regra BFF (`web-bff.md`) com cookies `__Host-`, `HttpOnly; Secure; SameSite=Lax`, CSRF, proibição de tokens em `localStorage` e 2 skills (`modular-monolith-bff`, `auth-bff-oauth`) |
 | `research-guard` | Pesquisa com fontes restritas | Regra de pesquisa (`research-policy.md`) que limita busca e leitura web às fontes aprovadas em `docs/links.txt` (sem skills acopladas; combine com `vault-graph-rag` via `--skills` se necessário) |
-| `data-engineering` | Pipelines PySpark / SQL / Delta | Regra de dados (invariante `entrada == limpos + quarentena`, lógica `NULL`), gate AST `spark-antipatterns`, agente `databricks-architect` e 2 skills (`medallion-lakeflow`, `spark-delta-optimization`) |
-| `data-contracts` | Contratos ODCS e *schema drift* | 2 skills (`data-contracts-odcs`, `schema-drift-gatekeeper`) para contratos declarativos e bloqueio de quebra de esquema |
+| `data-engineering` | Pipelines PySpark / SQL / Delta | Regra `data-engineering.md` (invariante `entrada == limpos + quarentena`, lógica `NULL`, ponteiros de skills), gate AST `spark-antipatterns` e 2 skills (`medallion-lakeflow`, `spark-delta-optimization`) |
+| `data-contracts` | Contratos ODCS e *schema drift* | Regra `data-contracts.md` (`trigger: glob`) e 2 skills (`data-contracts-odcs`, `schema-drift-gatekeeper`) para contratos declarativos e bloqueio de quebra de esquema |
 | `api-contracts` | Contratos JSON Schema, OpenAPI e cross-repo | Regra `api-contracts.md` (`trigger: glob`), gate `contract-hashes` (SHA-256 LF) e 3 skills (`json-schema-cross-repo`, `openapi-contract-first`, `cross-repo-handoff`) |
-| `bi-pbip` | Projetos Power BI (`.pbip`/`.tmdl`) | Regra PBIP/DAX/Dataviz, gate `pbip-sanity` (indentação `.tmdl` por tab e detecção de PII em filtros JSON salvos), agente `powerbi-architect` e 2 skills (`powerbi-pbip-tmdl`, `dataviz-accessibility-darkmode`) |
+| `bi-pbip` | Projetos Power BI (`.pbip`/`.tmdl`) | Regra `bi-pbip.md` (PBIP/DAX/Dataviz), gate `pbip-sanity` (indentação `.tmdl` por tab e detecção de PII em filtros JSON salvos) e 2 skills (`powerbi-pbip-tmdl`, `dataviz-accessibility-darkmode`) |
 | `terraform` | Infraestrutura como Código (`.tf`/`.hcl`) | Regra Terraform/OpenTofu agnóstica de nuvem, gate estático `terraform-sanity`, hook `PreToolUse` (`terraform_guard.py`) e skill `terraform-iac` |
-| `azure-cloud` | Microsoft Azure, Entra ID e Fabric | Agente `azure-architect` e skill `entra-fabric-oidc` para identidade federada OIDC sem segredos estáticos |
-| `ai-engineering` | Agentes LLM, MCP e RAG | Governança MCP e arquitetura RAG segura via agente `claude-architect` e 2 skills (`mcp-governance`, `secure-rag-design`) |
-| `github` | Automação e CI/CD GitHub | Workflows GitHub universais com OIDC e Actions fixadas por SHA via agente `github-architect` e skill `pipeline-ci-cd` (combine com `dataops-ci-cd` via `--skills` em dados) |
+| `azure-cloud` | Microsoft Azure, Entra ID e Fabric | Regra `azure-cloud.md` (`trigger: model_decision`) e 2 skills (`entra-fabric-oidc`, `azure-terraform-waf`) para Azure WAF/CAF, Terraform AVM e identidade federada OIDC sem segredos estáticos |
+| `ai-engineering` | Agentes LLM, MCP e RAG | Regra `ai-engineering.md` (`trigger: model_decision`) e 3 skills (`anthropic-claude-api`, `mcp-governance`, `secure-rag-design`) para Messages API, governança MCP e RAG seguro |
+| `github` | Automação e CI/CD GitHub | Regra `github.md` (`trigger: glob`), gate `github-workflows-lint` e skill `pipeline-ci-cd` para workflows GitHub com OIDC, SHA-40 e FinOps (combine com `dataops-ci-cd` via `--skills` em dados) |
 | `release-craft` | Padronização de releases e changelogs | Regra `release-craft.md`, gate rápido `changelog-sanity` (`CHANGELOG.md`) e 2 skills (`conventional-commits-pr`, `changelog-patch-notes`) |
 | `chatbot-agents` | Chatbots agênticos em produção | Regra `chatbot-agents.md`, protocolos MCP/AG-UI, CaMeL, evals `pass^k` e 6 skills (`chatbot-context-memory`, `chatbot-agent-loop`, `chatbot-protocols-hitl`, `chatbot-evals-llmops`, `mcp-governance`, `secure-rag-design`) |
 

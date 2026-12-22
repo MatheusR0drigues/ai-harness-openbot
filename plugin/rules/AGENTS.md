@@ -90,7 +90,7 @@ O `AGENTS.md` e as regras em `.agents/rules/` de cada repositório complementam 
 | Fluxos de entrega, Git e auditoria | `git-worktree-flow`, `spec-fast-track`, `spec-driven`, `review`, `fix-bug`, `write-tests`, `harness-setup`, `create-specialist` | skill |
 | Auditoria e entrega multi-repositório (triagem e lotes Code/IaC) | `ecosystem-audit-triage`, `ecosystem-delivery-orchestrator` | skill |
 | Produtividade, dados, BI/dataviz, segurança e web | skills especializadas do plugin (descobertas por descrição) | skill |
-| Subagentes nativos | `researcher`, `planner`, `implementer`, `code-reviewer`, `security-auditor`, `databricks-architect`, `claude-architect`, `github-architect`, `powerbi-architect`, `azure-architect` | subagente |
+| Subagentes nativos | `researcher`, `planner`, `implementer`, `code-reviewer`, `security-auditor` | subagente |
 
 ## Runtime OpenBot (Hookless & CI-First)
 

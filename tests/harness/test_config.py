@@ -383,6 +383,33 @@ def test_agents_allow_override_parses_and_rejects_unknown(tmp_path: Path) -> Non
         config.load(write(t3, unknown_agent_project))
 
 
+def test_global_agent_names_equals_core_agent_names() -> None:
+    """Requisito 1.2: GLOBAL_AGENT_NAMES converge para os 5 agentes core."""
+    assert config.GLOBAL_AGENT_NAMES == config.CORE_AGENT_NAMES
+    assert len(config.GLOBAL_AGENT_NAMES) == 5
+
+
+@pytest.mark.parametrize(
+    "retired_name",
+    [
+        "azure-architect",
+        "claude-architect",
+        "databricks-architect",
+        "github-architect",
+        "powerbi-architect",
+    ],
+)
+def test_allow_override_rejects_retired_specialist_names(retired_name: str) -> None:
+    """Requisito 1.3: [agents].allow_override rejeita os 5 nomes aposentados."""
+    with pytest.raises(ConfigError) as excinfo:
+        config.parse({"agents": {"allow_override": [retired_name]}})
+
+    message = str(excinfo.value)
+    assert retired_name in message
+    for allowed in sorted(config.CORE_AGENT_NAMES):
+        assert allowed in message
+
+
 # [init] skip_templates (Requisito 8, specs/kit-adoption-compat).
 @pytest.mark.parametrize("name", ["AGENTS", "readme"])
 def test_skip_templates_rejects_unknown_name(tmp_path: Path, name: str) -> None:
@@ -556,12 +583,12 @@ def test_load_pack_requires_list_of_strings_for_skills_and_agents(
     [
         (
             "bi-pbip",
-            ("powerbi-architect",),
+            (),
             ("powerbi-pbip-tmdl", "dataviz-accessibility-darkmode"),
         ),
         (
             "data-engineering",
-            ("databricks-architect",),
+            (),
             ("medallion-lakeflow", "spark-delta-optimization"),
         ),
         (
@@ -583,7 +610,7 @@ def test_load_pack_requires_list_of_strings_for_skills_and_agents(
         ("python", (), ()),
         ("node", (), ()),
         ("terraform", (), ("terraform-iac",)),
-        ("azure-cloud", ("azure-architect",), ("entra-fabric-oidc",)),
+        ("azure-cloud", (), ("entra-fabric-oidc", "azure-terraform-waf")),
     ],
 )
 def test_existing_packs_declare_expected_skills_and_agents(
@@ -631,9 +658,9 @@ def test_new_packs_ai_engineering_and_github() -> None:
     github_pack = config.load_pack(config.REPO_ROOT, "github")
     chatbot_pack = config.load_pack(config.REPO_ROOT, "chatbot-agents")
 
-    assert ai_pack.agents == ("claude-architect",)
-    assert ai_pack.skills == ("mcp-governance", "secure-rag-design")
-    assert github_pack.agents == ("github-architect",)
+    assert ai_pack.agents == ()
+    assert ai_pack.skills == ("anthropic-claude-api", "mcp-governance", "secure-rag-design")
+    assert github_pack.agents == ()
     assert github_pack.skills == ("pipeline-ci-cd",)
     assert chatbot_pack.rules == ("rules/chatbot-agents.md",)
     assert chatbot_pack.skills == (
@@ -840,7 +867,7 @@ def test_load_catalog_validates_canonical_manifest() -> None:
     assert set(catalog.packs) == config.SUPPORTED_PACKS
 
     skill_dirs = {p.name for p in (config.REPO_ROOT / "plugin" / "skills").iterdir() if p.is_dir()}
-    assert len(skill_dirs) == 47
+    assert len(skill_dirs) == 49
     assert set(catalog.skills) == skill_dirs
 
     core_skills = {k for k, v in catalog.skills.items() if v.regime == "core"}
@@ -898,6 +925,31 @@ def test_load_catalog_validates_canonical_manifest() -> None:
     assert fvc.tags
     assert "frontend-visual-craft" in catalog.skills["dtcg-design-tokens"].composes_with
     assert "frontend-visual-craft" in catalog.skills["dataviz-accessibility-darkmode"].composes_with
+
+
+def test_catalog_has_49_skills_and_24_constellation() -> None:
+    """Requisitos 2.4, 3.4 e 7.1: catalogo declara 49 skills (24 constellation, 15 standalone)."""
+    catalog = config.load_catalog(config.REPO_ROOT)
+
+    assert len(catalog.skills) == 49
+    regimes = [entry.regime for entry in catalog.skills.values()]
+    assert regimes.count("core") == 6
+    assert regimes.count("profile") == 3
+    assert regimes.count("constellation") == 24
+    assert regimes.count("standalone") == 15
+    assert regimes.count("meta") == 1
+
+    azure_skill = catalog.skills["azure-terraform-waf"]
+    assert azure_skill.regime == "constellation"
+    assert azure_skill.min_profile == 2
+    assert azure_skill.group == "azure-cloud"
+
+    claude_skill = catalog.skills["anthropic-claude-api"]
+    assert claude_skill.regime == "constellation"
+    assert claude_skill.min_profile == 2
+    assert claude_skill.group == "ai-engineering"
+
+    assert check_structure.check_catalog(config.REPO_ROOT) == []
 
 
 @pytest.mark.parametrize(

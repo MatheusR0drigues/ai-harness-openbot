@@ -1,6 +1,6 @@
 ---
 name: spark-delta-optimization
-description: "Otimização prática de PySpark e Delta Lake: diagnóstico via Spark UI, AQE, Liquid Clustering (CLUSTER BY), Deletion Vectors, Photon/Disk Cache, vetorização Arrow e eliminação de .toPandas()/.collect() sem limite."
+description: "Otimização prática de PySpark e Delta Lake: diagnóstico via Spark UI, AQE, Liquid Clustering (CLUSTER BY), Deletion Vectors, UniForm, Change Data Feed, Photon/Disk Cache, vetorização Arrow e eliminação de .toPandas()/.collect() sem limite. Use quando diagnosticar gargalos Spark ou definir layout físico Delta. Não use para modelagem Medallion (use medallion-lakeflow) ou CI/CD (use dataops-ci-cd)."
 ---
 
 # Otimização de PySpark e Delta Lake
@@ -37,3 +37,8 @@ Diretrizes práticas para diagnosticar e corrigir gargalos de custo, memória e 
 - [ ] Zero `@udf` Python pura para transformações simples de string, data ou matemática.
 - [ ] Filtros e projeções de colunas aplicados o mais cedo possível antes de `join` e `groupBy`.
 - [ ] Tabelas Delta com `MERGE` frequente usam `Liquid Clustering` e Deletion Vectors, além de `VACUUM` com janela segura configurada.
+
+## Protocolo Delta Avançado, Release Notes e Referências
+
+- Habilite **Delta UniForm** para interoperabilidade sem cópia de arquivos e **Change Data Feed (CDF)** para consumidores incrementais, mantendo escritas idempotentes via `MERGE INTO` ou `replaceWhere`.
+- Para detalhes de protocolo (`docs.delta.io`, `spark.apache.org`, `docs.databricks.com`, `learn.microsoft.com`), canais de Release Notes DBR/Platform e guardrails OWASP (`LLM01`, `ASI01`, `MCP03`, `LLM02`), consulte [Protocolo Delta, UniForm, CDF e Release Notes](references/delta-protocol-and-releases.md).

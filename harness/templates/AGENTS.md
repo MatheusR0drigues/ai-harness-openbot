@@ -9,7 +9,7 @@ Ainda não preenchido. Antes de iniciar trabalho de feature, registre propósito
 
 ## Stack
 
-Ainda não definida. Execute `harness-setup` para configurar `harness.toml` e ativar os packs aplicáveis entre os 13 disponíveis (`python`, `node`, `web-ui`, `web-bff`, `research-guard`, `data-engineering`, `data-contracts`, `bi-pbip`, `terraform`, `azure-cloud`, `ai-engineering`, `github`, `chatbot-agents`). O runtime de hooks e gates usa apenas biblioteca padrão Python (`>= 3.11`).
+Ainda não definida. Execute `harness-setup` para configurar `harness.toml` e ativar os packs aplicáveis entre os 15 disponíveis (`python`, `node`, `web-ui`, `web-bff`, `research-guard`, `data-engineering`, `data-contracts`, `api-contracts`, `bi-pbip`, `terraform`, `azure-cloud`, `ai-engineering`, `github`, `release-craft`, `chatbot-agents`). O runtime de hooks e gates usa apenas biblioteca padrão Python (`>= 3.11`).
 
 ## Comandos
 
@@ -30,7 +30,7 @@ Em sistemas Unix onde `python` apontar para Python 2 ou não existir, utilize `p
 ## Topologia do Repositório
 
 - `.agents/rules/`: Core Bundle (`security.md`, `ai-security.md`, `behavior.md`, `testing.md`), regras locais (`product.md`, `tech.md`, `structure.md`, `anti-patterns.md`) e regras de packs (máximo de `24000` bytes por arquivo).
-- `.agents/agents/`: 5 subagentes core (`researcher`, `planner`, `implementer`, `code-reviewer`, `security-auditor`) mais especialistas declarados pelos packs habilitados.
+- `.agents/agents/`: 5 subagentes core (`researcher`, `planner`, `implementer`, `code-reviewer`, `security-auditor`) mais eventuais especialistas locais criados no repositório.
 - `.agents/skills/`: 6 skills de workflow do Core Bundle (`spec-fast-track`, `spec-driven`, `review`, `fix-bug`, `write-tests`, `git-worktree-flow`) e skills dos packs.
 - `.github/workflows/harness-verify.yml`: gate obrigatório de CI OpenBot projetado pelo `init`.
 - `specs/<feature>/`: especificações `spec-driven` (`requirements.md`, `design.md`, `tasks.md`, `progress.md`).

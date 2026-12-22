@@ -1,6 +1,6 @@
 ---
 trigger: glob
-globs: "**/*.tmdl, **/*.pbip, **/*.pbir, **/report.json"
+globs: "**/*.tmdl, **/*.pbip, **/*.pbir, **/report.json, **/page.json, **/visual.json, **/bookmarks.json"
 description: "Boas práticas para projetos Power BI PBIP/PBIR/TMDL, DAX limpo, Star Schema e proteção contra vazamento de PII."
 ---
 
@@ -24,3 +24,9 @@ Regras específicas do projeto para edição textual de modelos semânticos TMDL
 ## Acessibilidade Visual
 
 - Respeite paletas distinguíveis (ex.: Okabe-Ito), contraste mínimo de **4.5:1** para texto e **3:1** para séries/bordas, além de hierarquia clara com rótulos diretos.
+
+## Skills Relacionadas
+
+- Carregue `powerbi-pbip-tmdl` ao editar `.pbip`, `.pbir`, `.tmdl`, consultas Power Query M, medidas DAX ou operar no Modo Estático / `powerbi-modeling-mcp`.
+- Carregue `dataviz-accessibility-darkmode` ao definir paletas Okabe-Ito/Viridis/Cividis, contraste WCAG/APCA ou temas escuros de relatórios.
+- Carregue `dtcg-design-tokens` ao padronizar tokens visuais em JSON/tema de relatório com semântica W3C DTCG e OKLCH.

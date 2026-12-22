@@ -436,28 +436,187 @@ def test_factored_pack_boundaries_and_cohesion() -> None:
     assert terraform.agents == ()
 
     azure_cloud = load("azure-cloud")
-    assert azure_cloud.rules == ()
-    assert azure_cloud.agents == ("azure-architect",)
-    assert azure_cloud.skills == ("entra-fabric-oidc",)
+    assert azure_cloud.rules == ("rules/azure-cloud.md",)
+    assert azure_cloud.agents == ()
+    assert azure_cloud.skills == ("entra-fabric-oidc", "azure-terraform-waf")
 
     data_eng = load("data-engineering")
     assert data_eng.rules == ("rules/data-engineering.md",)
-    assert data_eng.agents == ("databricks-architect",)
+    assert data_eng.agents == ()
     assert data_eng.skills == ("medallion-lakeflow", "spark-delta-optimization")
 
     data_contracts = load("data-contracts")
-    assert data_contracts.rules == ()
+    assert data_contracts.rules == ("rules/data-contracts.md",)
     assert data_contracts.agents == ()
     assert data_contracts.skills == ("data-contracts-odcs", "schema-drift-gatekeeper")
 
     ai_eng = load("ai-engineering")
-    assert ai_eng.agents == ("claude-architect",)
-    assert ai_eng.skills == ("mcp-governance", "secure-rag-design")
+    assert ai_eng.rules == ("rules/ai-engineering.md",)
+    assert ai_eng.agents == ()
+    assert ai_eng.skills == ("anthropic-claude-api", "mcp-governance", "secure-rag-design")
 
     research_guard = load("research-guard")
     assert research_guard.rules == ("rules/research-policy.md",)
     assert research_guard.skills == ()
 
     github = load("github")
-    assert github.agents == ("github-architect",)
+    assert github.rules == ("rules/github.md",)
+    assert github.agents == ()
     assert github.skills == ("pipeline-ci-cd",)
+
+
+def test_all_packs_have_empty_agents_and_schema_keeps_optional_key() -> None:
+    """Requisito 1.5: todos os 15 packs têm agents == () mantendo 'agents' em PACK_META_KEYS."""
+    assert "agents" in config.PACK_META_KEYS
+    assert len(config.SUPPORTED_PACKS) == 15
+    for name in sorted(config.SUPPORTED_PACKS):
+        assert load(name).agents == (), f"pack `{name}` must have empty agents"
+
+
+@pytest.mark.parametrize(
+    ("pack_name", "rule_rel", "expected_trigger", "expected_globs", "expected_skills"),
+    [
+        (
+            "azure-cloud",
+            "rules/azure-cloud.md",
+            "model_decision",
+            None,
+            ("azure-terraform-waf", "entra-fabric-oidc"),
+        ),
+        (
+            "ai-engineering",
+            "rules/ai-engineering.md",
+            "model_decision",
+            None,
+            ("anthropic-claude-api", "mcp-governance", "secure-rag-design"),
+        ),
+        (
+            "github",
+            "rules/github.md",
+            "glob",
+            ".github/workflows/*.yml, .github/workflows/*.yaml, "
+            ".github/actions/**/action.yml, .github/actions/**/action.yaml",
+            ("pipeline-ci-cd",),
+        ),
+        (
+            "data-contracts",
+            "rules/data-contracts.md",
+            "glob",
+            "**/*odcs*.yaml, **/*odcs*.yml, **/datacontract*.yaml, **/datacontract*.yml, "
+            "contracts/**/*.yaml, contracts/**/*.yml, schemas/**/*.yaml, schemas/**/*.yml",
+            ("data-contracts-odcs", "schema-drift-gatekeeper"),
+        ),
+    ],
+)
+def test_new_domain_pack_rules_have_valid_frontmatter_and_skill_pointers(
+    pack_name: str,
+    rule_rel: str,
+    expected_trigger: str,
+    expected_globs: str | None,
+    expected_skills: tuple[str, ...],
+) -> None:
+    pack = load(pack_name)
+    assert rule_rel in pack.rules
+
+    path = PACKS_DIR / pack_name / rule_rel
+    assert path.is_file(), f"missing rule file: {path}"
+    assert len(path.read_bytes()) < MAX_RULE_BYTES
+
+    text = path.read_text(encoding="utf-8")
+    fields, problems = frontmatter(text)
+    assert problems == []
+    assert fields["trigger"] == expected_trigger
+    if expected_globs is not None:
+        assert fields["globs"] == expected_globs
+    else:
+        assert bool(fields.get("description"))
+
+    for slug in expected_skills:
+        assert slug in text, f"{rule_rel} missing skill pointer `{slug}`"
+
+
+def test_bi_pbip_rule_expands_globs_and_points_to_skills() -> None:
+    path = PACKS_DIR / "bi-pbip" / "rules" / "bi-pbip.md"
+    assert len(path.read_bytes()) < MAX_RULE_BYTES
+
+    text = path.read_text(encoding="utf-8")
+    fields, problems = frontmatter(text)
+    assert problems == []
+    assert fields["trigger"] == "glob"
+    assert fields["globs"] == (
+        "**/*.tmdl, **/*.pbip, **/*.pbir, **/report.json, "
+        "**/page.json, **/visual.json, **/bookmarks.json"
+    )
+
+    for slug in ("powerbi-pbip-tmdl", "dataviz-accessibility-darkmode", "dtcg-design-tokens"):
+        assert slug in text, f"bi-pbip.md missing skill pointer `{slug}`"
+
+    for floor in (
+        "Star Schema",
+        "DIVIDE()",
+        "Value.NativeQuery",
+        "pbip-sanity",
+        "Okabe-Ito",
+        "4.5:1",
+        "3:1",
+    ):
+        assert floor in text, f"bi-pbip.md missing preserved floor `{floor}`"
+
+
+def test_data_engineering_rule_points_to_data_skills() -> None:
+    path = PACKS_DIR / "data-engineering" / "rules" / "data-engineering.md"
+    assert len(path.read_bytes()) < MAX_RULE_BYTES
+
+    text = path.read_text(encoding="utf-8")
+    fields, problems = frontmatter(text)
+    assert problems == []
+    assert (fields["trigger"], fields["globs"]) == ("glob", "**/*.py, **/*.sql")
+
+    for slug in ("medallion-lakeflow", "spark-delta-optimization", "dataops-ci-cd"):
+        assert slug in text, f"data-engineering.md missing skill pointer `{slug}`"
+
+    for floor in (
+        ".toPandas()",
+        "@pandas_udf",
+        "CLUSTER BY",
+        "assertDataFrameEqual",
+        "StructType",
+        "quarentena",
+        "DLQ",
+        "IS DISTINCT FROM",
+    ):
+        assert floor in text, f"data-engineering.md missing preserved floor `{floor}`"
+
+
+def test_chatbot_agents_rule_points_to_all_six_pack_skills() -> None:
+    path = PACKS_DIR / "chatbot-agents" / "rules" / "chatbot-agents.md"
+    assert len(path.read_bytes()) < MAX_RULE_BYTES
+
+    text = path.read_text(encoding="utf-8")
+    fields, problems = frontmatter(text)
+    assert problems == []
+    assert fields["trigger"] == "model_decision"
+    assert bool(fields.get("description"))
+
+    for slug in (
+        "chatbot-context-memory",
+        "chatbot-agent-loop",
+        "chatbot-protocols-hitl",
+        "chatbot-evals-llmops",
+        "mcp-governance",
+        "secure-rag-design",
+    ):
+        assert slug in text, f"chatbot-agents.md missing skill pointer `{slug}`"
+
+    for floor in (
+        "KV-Cache",
+        "CoALA",
+        "max_turns",
+        "Adaptive Thinking",
+        "Authorization-First Retrieval",
+        "AG-UI 1.0",
+        "CaMeL",
+        "pass^k",
+        "OTel GenAI",
+    ):
+        assert floor in text, f"chatbot-agents.md missing preserved floor `{floor}`"

@@ -1,6 +1,6 @@
 ---
 name: dataops-ci-cd
-description: "CI/CD para DataOps e Lakehouse: Databricks Asset Bundles, promoção Write-Audit-Publish (WAP), rollback em Delta Lake, testes PySpark em memória, validação ODCS, checagem PBIP/TMDL e FinOps."
+description: "CI/CD para DataOps e Lakehouse: Databricks Asset Bundles, promoção Write-Audit-Publish (WAP), rollback em Delta Lake, testes PySpark em memória, validação ODCS, checagem PBIP/TMDL e FinOps. Use ao configurar pipelines de entrega DataOps, DABs e gates de dados em CI. Não use para workflows genéricos sem dados/BI (use pipeline-ci-cd) ou modelagem Medallion (use medallion-lakeflow)."
 ---
 
 # CI/CD para DataOps, Lakehouse e BI Versionado
@@ -28,3 +28,8 @@ Especialização de entrega contínua para plataformas de dados sobre a base uni
 ## Controles FinOps
 
 - Configure limites de orçamento/alerta, *auto-termination* curto em clusters interativos e políticas de retenção e limpeza (`VACUUM`) para conter custos de computação e armazenamento ocioso.
+
+## Releases Databricks CLI, Guardrails OWASP e Referências
+
+- Acompanhe mudanças no esquema de `databricks.yml` e flags da CLI nos canais oficiais de Release Notes e proteja pipelines contra injeção de metadados (`LLM01`/`ASI01`/`MCP03`) e exposição de segredos (`LLM02`, incluindo `dbutils.secrets`).
+- Leia [Databricks CLI, Releases e Guardrails OWASP](references/databricks-cli-and-security.md) para referências oficiais e checklist de segurança.

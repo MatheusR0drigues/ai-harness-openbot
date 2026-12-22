@@ -47,15 +47,7 @@ CORE_AGENT_NAMES = frozenset(
         "security-auditor",
     }
 )
-GLOBAL_AGENT_NAMES = CORE_AGENT_NAMES | frozenset(
-    {
-        "databricks-architect",
-        "claude-architect",
-        "github-architect",
-        "powerbi-architect",
-        "azure-architect",
-    }
-)
+GLOBAL_AGENT_NAMES = CORE_AGENT_NAMES
 
 TOP_LEVEL_KEYS = frozenset(
     {

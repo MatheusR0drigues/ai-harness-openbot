@@ -1,5 +1,5 @@
 [pack]
 name = "azure-cloud"
-description = "Arquitetura Microsoft Azure, Entra ID e Microsoft Fabric com identidade federada OIDC sem segredos estaticos."
-agents = ["azure-architect"]
-skills = ["entra-fabric-oidc"]
+description = "Arquitetura Microsoft Azure, Entra ID, Microsoft Fabric e Terraform (AVM/WAF/CAF) com identidade federada OIDC sem segredos estaticos."
+rules = ["rules/azure-cloud.md"]
+skills = ["entra-fabric-oidc", "azure-terraform-waf"]

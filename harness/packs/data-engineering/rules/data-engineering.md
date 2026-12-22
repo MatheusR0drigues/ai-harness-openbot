@@ -25,3 +25,9 @@ Regras específicas do projeto para código PySpark, consultas SQL e pipelines a
 ## Testes de Transformação
 
 - Teste regras de transformação em memória com DataFrames sintéticos determinísticos e `assertDataFrameEqual(..., checkRowOrder=False)` usando `StructType` explícito.
+
+## Skills Relacionadas
+
+- Carregue `medallion-lakeflow` ao projetar camadas Bronze/Silver/Gold, Lakeflow/Spark Declarative Pipelines, Expectations, CDC/SCD Tipo 2, Lakebase ou Unity Catalog.
+- Carregue `spark-delta-optimization` ao otimizar PySpark/Delta Lake (AQE, Liquid Clustering, Deletion Vectors, UniForm, Change Data Feed e `MERGE INTO`/`replaceWhere`).
+- Carregue `dataops-ci-cd` ao configurar Databricks Asset Bundles (DABs), pipelines Write-Audit-Publish (WAP), Databricks CLI ou testes PySpark em CI.

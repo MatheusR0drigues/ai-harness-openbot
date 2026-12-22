@@ -13,7 +13,7 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 | `3` | `platform` | `repo-map`, `pr-impact-analysis`, `create-specialist` | Lakehouses, monólitos modulares, plataformas multi-domínio e projetos BI complexos (`3`+ sinais). |
 
 > [!NOTE]
-> Todos os perfis incluem automaticamente o **Core Bundle** de `6` skills universais (`regime = core`), `4` regras core e `5` subagentes core.
+> Todos os perfis incluem automaticamente o **Core Bundle** de `6` skills universais (`regime = core`), `4` regras core e `5` subagentes core (`researcher`, `planner`, `implementer`, `code-reviewer`, `security-auditor`).
 
 ---
 
@@ -28,7 +28,7 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 | `web-ui` | `ui_ux_design.md` | `dtcg-design-tokens`, `dataviz-accessibility-darkmode`, `frontend-visual-craft` | — | Sem gates; tokens DTCG OKLCH, contraste WCAG 2.2 AA e Core Web Vitals. |
 | `web-bff` | `web-bff.md` | `modular-monolith-bff`, `auth-bff-oauth` | — | Sem gates; fronteira BFF, OAuth/OIDC com cookies `__Host-`, CSRF e monólito modular. |
 | `terraform` | `terraform.md` | `terraform-iac` | — | Gate: `terraform-sanity`; hook `PreToolUse` (`terraform_guard.py`) agnóstico de nuvem. |
-| `azure-cloud` | — | `entra-fabric-oidc` | `azure-architect` | Sem gates; arquitetura Azure, Entra ID e Microsoft Fabric com identidade federada OIDC. |
+| `azure-cloud` | `azure-cloud.md` | `entra-fabric-oidc`, `azure-terraform-waf` | — | Sem gates; arquitetura Azure (WAF/CAF), Terraform AVM, Entra ID e Microsoft Fabric com identidade federada OIDC. |
 
 ### Categoria `security` (`1`)
 
@@ -40,23 +40,23 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 
 | Pack | Regras | Skills | Agentes | Gates / Hooks |
 | :--- | :--- | :--- | :--- | :--- |
-| `data-engineering` | `data-engineering.md` | `medallion-lakeflow`, `spark-delta-optimization` | `databricks-architect` | Gate: `spark-antipatterns` (AST PySpark/Delta). |
-| `data-contracts` | — | `data-contracts-odcs`, `schema-drift-gatekeeper` | — | Sem gates; contratos ODCS declarativos e prevenção de *schema drift*. |
+| `data-engineering` | `data-engineering.md` | `medallion-lakeflow`, `spark-delta-optimization` | — | Gate: `spark-antipatterns` (AST PySpark/Delta). |
+| `data-contracts` | `data-contracts.md` | `data-contracts-odcs`, `schema-drift-gatekeeper` | — | Sem gates; contratos ODCS declarativos e prevenção de *schema drift*. |
 | `api-contracts` | `api-contracts.md` | `json-schema-cross-repo`, `openapi-contract-first`, `cross-repo-handoff` | — | Gate: `contract-hashes` (sidecars `.sha256` normalizados em LF). |
-| `bi-pbip` | `bi-pbip.md` | `powerbi-pbip-tmdl`, `dataviz-accessibility-darkmode` | `powerbi-architect` | Gate: `pbip-sanity` (estrutura PBIR/`$schema`, DAX/BPA, indentação TMDL e PII). |
-| `ai-engineering` | — | `mcp-governance`, `secure-rag-design` | `claude-architect` | Sem gates; governança MCP e arquitetura RAG segura. |
+| `bi-pbip` | `bi-pbip.md` | `powerbi-pbip-tmdl`, `dataviz-accessibility-darkmode` | — | Gate: `pbip-sanity` (estrutura PBIR/`$schema`, DAX/BPA, indentação TMDL e PII). |
+| `ai-engineering` | `ai-engineering.md` | `anthropic-claude-api`, `mcp-governance`, `secure-rag-design` | — | Sem gates; API Anthropic Claude, governança MCP e arquitetura RAG segura. |
 | `chatbot-agents` | `chatbot-agents.md` | `chatbot-context-memory`, `chatbot-agent-loop`, `chatbot-protocols-hitl`, `chatbot-evals-llmops`, `mcp-governance`, `secure-rag-design` | — | Sem gates; *context engineering*, loop durável, protocolos MCP/AG-UI, CaMeL e evals `pass^k`. |
 
 ### Categoria `ci` (`2`)
 
 | Pack | Regras | Skills | Agentes | Gates / Hooks |
 | :--- | :--- | :--- | :--- | :--- |
-| `github` | — | `pipeline-ci-cd` | `github-architect` | Sem gates; workflows GitHub Actions com OIDC e Actions fixadas por SHA-40. |
+| `github` | `github.md` | `pipeline-ci-cd` | — | Sem gates; workflows GitHub Actions com OIDC e Actions fixadas por SHA-40. |
 | `release-craft` | `release-craft.md` | `conventional-commits-pr`, `changelog-patch-notes` | — | Gate: `changelog-sanity` (Keep a Changelog EN/PT-BR + SemVer em `CHANGELOG.md`). |
 
 ---
 
-## Skills do Catálogo (`47` em `plugin/skills/`)
+## Skills do Catálogo (`49` em `plugin/skills/`)
 
 ### Regime `core` (`6` universais)
 
@@ -75,9 +75,9 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 | :--- | :--- | :--- | :--- | :--- |
 | `repo-map` | `profile` | `2` | `spec-driven`, `create-specialist` | Mapeamento econômico do repositório via subagente de leitura. |
 | `pr-impact-analysis` | `profile` | `2` | `review`, `spec-driven` | Análise de raio de impacto, contratos quebrados e riscos operacionais. |
-| `create-specialist` | `profile` | `3` | `repo-map`, `mcp-governance` | Criação padronizada de subagentes especialistas somente leitura (`<dominio>-architect`). |
+| `create-specialist` | `profile` | `3` | `repo-map`, `mcp-governance` | Criação padronizada de subagentes especialistas locais somente leitura (`.agents/agents/<dominio>-architect.md`). |
 
-### Regime `constellation` (`22`, vinculadas a packs)
+### Regime `constellation` (`24`, vinculadas a packs)
 
 | Skill | Regime | `min_profile` | `group` | `requires_skills` | Compõe com | Propósito |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -87,7 +87,8 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 | `modular-monolith-bff` | `constellation` | `2` | `web-bff` | — | `auth-bff-oauth`, `resilience-patterns`, `verify-app` | Fronteiras de monólito modular, contratos tipados, cursor e TanStack Query. |
 | `auth-bff-oauth` | `constellation` | `2` | `web-bff` | — | `modular-monolith-bff`, `verify-app` | Autenticação BFF OAuth 2.1 + PKCE, cookies `__Host-`, CSRF e rotação de refresh token. |
 | `terraform-iac` | `constellation` | `2` | `terraform` | — | `entra-fabric-oidc`, `pipeline-ci-cd` | Terraform seguro com state remoto, OIDC/WIF, `ephemeral`/`*_wo` e segregação Plan/Apply. |
-| `entra-fabric-oidc` | `constellation` | `2` | `azure-cloud` | — | `terraform-iac`, `pipeline-ci-cd` | Identidade federada OIDC entre GitHub/Terraform e Entra ID / Microsoft Fabric. |
+| `entra-fabric-oidc` | `constellation` | `2` | `azure-cloud` | — | `terraform-iac`, `azure-terraform-waf`, `pipeline-ci-cd` | Identidade federada OIDC entre GitHub/Terraform e Entra ID / Microsoft Fabric. |
+| `azure-terraform-waf` | `constellation` | `2` | `azure-cloud` | — | `entra-fabric-oidc`, `terraform-iac`, `pipeline-ci-cd`, `mcp-governance` | Arquitetura Azure (WAF/CAF), Terraform (`azurerm`/`azapi`/AVM), Key Vault, Private Endpoints e Azure MCP. |
 | `medallion-lakeflow` | `constellation` | `2` | `data-engineering` | — | `spark-delta-optimization`, `data-contracts-odcs`, `etl-queue-wip` | Arquitetura Medallion (Bronze/Silver/Gold), Lakeflow e rota de quarentena/DLQ. |
 | `spark-delta-optimization` | `constellation` | `2` | `data-engineering` | — | `medallion-lakeflow`, `pipeline-ci-cd` | Otimização PySpark/Delta Lake, Z-Order/Liquid Clustering e prevenção de anti-patterns. |
 | `data-contracts-odcs` | `constellation` | `2` | `data-contracts` | — | `schema-drift-gatekeeper`, `medallion-lakeflow` | Contratos de dados declarativos no padrão Open Data Contract Standard (ODCS). |
@@ -103,6 +104,7 @@ Fonte única de verdade: `harness/catalog.toml` (consultável em runtime por `sc
 | `cross-repo-handoff` | `constellation` | `2` | `api-contracts` | — | `spec-driven`, `pr-impact-analysis`, `git-worktree-flow`, `json-schema-cross-repo`, `ecosystem-audit-triage`, `ecosystem-delivery-orchestrator` | Mapa frio (<= 1024 tokens), Handoff Brief extrativo (<= 1500 tokens), ordem Producer-First e isolamento por repositório. |
 | `conventional-commits-pr` | `constellation` | `1` | `release-craft` | — | `git-worktree-flow`, `pr-impact-analysis`, `changelog-patch-notes` | Commits atômicos Conventional Commits 1.0.0 e PRs com impacto, evidência e rollback. |
 | `changelog-patch-notes` | `constellation` | `1` | `release-craft` | — | `conventional-commits-pr`, `pr-impact-analysis`, `product-video-tutorial` | `CHANGELOG.md` Keep a Changelog + SemVer e Patch Notes factuais (`<= 3` entregas + `held_back`). |
+| `anthropic-claude-api` | `constellation` | `2` | `ai-engineering` | — | `mcp-governance`, `secure-rag-design`, `resilience-patterns` | API da Anthropic (`/v1/messages`), SDKs, Prompt Caching, Adaptive/Extended Thinking, Tool Use e Batches. |
 
 ### Regime `standalone` (`15`, avulsas via `--skills`)
 

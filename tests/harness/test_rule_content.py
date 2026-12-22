@@ -145,6 +145,8 @@ SKILLS = (
     "changelog-patch-notes",
     "product-video-tutorial",
     "frontend-visual-craft",
+    "azure-terraform-waf",
+    "anthropic-claude-api",
     "ecosystem-audit-triage",
     "ecosystem-delivery-orchestrator",
 )
@@ -154,11 +156,6 @@ SUBAGENTS = (
     "implementer",
     "code-reviewer",
     "security-auditor",
-    "databricks-architect",
-    "claude-architect",
-    "github-architect",
-    "powerbi-architect",
-    "azure-architect",
 )
 SPEC_RESOURCES = ("requirements", "design", "tasks", "progress", "bugfix")
 HARNESS_SETUP = PLUGIN / "skills" / "harness-setup"
@@ -706,72 +703,32 @@ def test_review_skill_uses_the_binary_verdict_and_severities() -> None:
         assert term in text, term
 
 
+def test_plugin_ships_only_five_core_subagents() -> None:
+    """Requisito 1.1: plugin/agents/ mantem exatamente os 5 subagentes core."""
+    expected_files = sorted(
+        f"{name}.md"
+        for name in (
+            "researcher",
+            "planner",
+            "implementer",
+            "code-reviewer",
+            "security-auditor",
+        )
+    )
+    actual_files = sorted(p.name for p in (PLUGIN / "agents").glob("*.md"))
+    assert actual_files == expected_files
+    assert len(SUBAGENTS) == 5
+    for retired in (
+        "azure-architect.md",
+        "claude-architect.md",
+        "databricks-architect.md",
+        "github-architect.md",
+        "powerbi-architect.md",
+    ):
+        assert retired not in actual_files
+
+
 def test_specialist_exemplar_and_creator_skill_cover_hybrid_grounding() -> None:
-    exemplar = (PLUGIN / "agents" / "databricks-architect.md").read_text(encoding="utf-8")
-    for term in (
-        "docs.databricks.com",
-        "release-notes",
-        "MCP",
-        "medallion-lakeflow",
-        "spark-delta-optimization",
-        "Liquid Clustering",
-        "VEREDITO: PASS",
-        "send_message",
-    ):
-        assert term in exemplar, f"databricks-architect.md missing `{term}`"
-
-    claude_agent = (PLUGIN / "agents" / "claude-architect.md").read_text(encoding="utf-8")
-    for term in (
-        "docs.anthropic.com",
-        "release-notes",
-        "MCP",
-        "Prompt Caching",
-        "Extended Thinking",
-        "Messages API",
-        "VEREDITO: PASS",
-        "send_message",
-    ):
-        assert term in claude_agent, f"claude-architect.md missing `{term}`"
-
-    github_agent = (PLUGIN / "agents" / "github-architect.md").read_text(encoding="utf-8")
-    for term in (
-        "docs.github.com",
-        "github.blog/changelog",
-        "MCP",
-        "pipeline-ci-cd",
-        "id-token: write",
-        "persist-credentials: false",
-        "VEREDITO: PASS",
-        "send_message",
-    ):
-        assert term in github_agent, f"github-architect.md missing `{term}`"
-
-    powerbi_agent = (PLUGIN / "agents" / "powerbi-architect.md").read_text(encoding="utf-8")
-    for term in (
-        "learn.microsoft.com",
-        "desktop-latest-update",
-        "MCP",
-        "powerbi-pbip-tmdl",
-        "Star Schema",
-        "DIVIDE(",
-        "VEREDITO: PASS",
-        "send_message",
-    ):
-        assert term in powerbi_agent, f"powerbi-architect.md missing `{term}`"
-
-    azure_agent = (PLUGIN / "agents" / "azure-architect.md").read_text(encoding="utf-8")
-    for term in (
-        "learn.microsoft.com",
-        "registry.terraform.io",
-        "Azure Verified Modules",
-        "Well-Architected Framework",
-        "MCP",
-        "Managed Identit",
-        "VEREDITO: PASS",
-        "send_message",
-    ):
-        assert term in azure_agent, f"azure-architect.md missing `{term}`"
-
     skill_dir = PLUGIN / "skills" / "create-specialist"
     skill_text = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
     template_text = (skill_dir / "resources" / "specialist-template.md").read_text(encoding="utf-8")
@@ -1201,6 +1158,48 @@ def test_agents_template_stays_within_150_lines() -> None:
     lines = AGENTS_TEMPLATE_PATH.read_text(encoding="utf-8").splitlines()
 
     assert len(lines) <= AGENTS_TEMPLATE_MAX_LINES
+
+
+def test_agents_template_lists_15_packs_and_local_specialists() -> None:
+    """Requisito 7.3: template lista os 15 packs e .agents/agents/ sem especialistas globais."""
+    text = AGENTS_TEMPLATE_PATH.read_text(encoding="utf-8")
+    assert len(text.splitlines()) <= 200
+    assert "15 disponíveis" in text
+    for pack_name in sorted(config.SUPPORTED_PACKS):
+        assert f"`{pack_name}`" in text, f"template AGENTS.md missing pack `{pack_name}`"
+    assert "api-contracts" in text
+    assert "release-craft" in text
+    assert ".agents/agents/" in text
+    assert "5 subagentes core" in text
+    assert "especialistas locais" in text
+
+
+def test_harness_setup_and_adocao_reflect_retired_specialists_and_migration() -> None:
+    """Requisito 7.4: harness-setup e adocao.md refletem remoção dos 5 agentes e migração."""
+    setup_text = (HARNESS_SETUP / "SKILL.md").read_text(encoding="utf-8")
+    adoption_text = ADOPTION_PATH.read_text(encoding="utf-8")
+
+    for retired in (
+        "azure-architect",
+        "claude-architect",
+        "databricks-architect",
+        "github-architect",
+        "powerbi-architect",
+    ):
+        assert retired not in setup_text, f"harness-setup/SKILL.md still mentions `{retired}`"
+
+    for term in (
+        "azure-terraform-waf",
+        "anthropic-claude-api",
+        "azure-cloud.md",
+        "ai-engineering.md",
+        "github.md",
+        "data-contracts.md",
+    ):
+        assert term in setup_text, f"harness-setup/SKILL.md missing `{term}`"
+
+    assert "[agents].allow_override" in adoption_text
+    assert "*-architect" in adoption_text
 
 
 @pytest.mark.parametrize("rel_path", REGISTRY_MENTION_FILES)
@@ -1680,6 +1679,7 @@ def test_frontend_visual_craft_skill_structure_and_pillars() -> None:
     assert check_structure.yaml_problems(text) == []
     assert meta.get("name") == "frontend-visual-craft"
     description = meta.get("description", "")
+    assert isinstance(description, str)
     assert 30 <= len(description) <= 1024
     assert "../" not in text
 
@@ -1806,32 +1806,461 @@ def test_pipeline_ci_cd_covers_finops_2026() -> None:
     assert "{{" not in text, "pipeline-ci-cd/SKILL.md must not contain literal `{{`"
 
 
-def test_github_architect_covers_finops_2026() -> None:
-    """Requisitos 2.1 a 2.3 e 5.2: github-architect cobre FinOps 2026 e orçamento por PR."""
-    text = (PLUGIN / "agents" / "github-architect.md").read_text(encoding="utf-8")
+def _skill_bundle_text(slug: str) -> str:
+    """Return concatenated text of a skill's SKILL.md and all `references/*.md` files."""
+    skill_dir = PLUGIN / "skills" / slug
+    parts = [(skill_dir / "SKILL.md").read_text(encoding="utf-8")]
+    refs_dir = skill_dir / "references"
+    if refs_dir.is_dir():
+        parts.extend(path.read_text(encoding="utf-8") for path in sorted(refs_dir.glob("*.md")))
+    return "\n".join(parts)
+
+
+AFFECTED_DOMAIN_SKILLS = (
+    ("azure-terraform-waf", "references/official-docs-and-releases.md"),
+    ("anthropic-claude-api", "references/official-docs-and-releases.md"),
+    ("medallion-lakeflow", "references/databricks-grounding-and-releases.md"),
+    ("spark-delta-optimization", "references/delta-protocol-and-releases.md"),
+    ("dataops-ci-cd", "references/databricks-cli-and-security.md"),
+    ("powerbi-pbip-tmdl", "references/local-modeling-and-static-mode.md"),
+    ("pipeline-ci-cd", "references/finops-2026-and-releases.md"),
+)
+
+
+def test_azure_terraform_waf_skill_frontmatter_and_triggers() -> None:
+    """Requisito 2.1: azure-terraform-waf SKILL.md tem frontmatter YAML e gatilhos válidos."""
+    skill_path = PLUGIN / "skills" / "azure-terraform-waf" / "SKILL.md"
+    assert skill_path.is_file(), "missing plugin/skills/azure-terraform-waf/SKILL.md"
+    text = skill_path.read_text(encoding="utf-8")
+    meta = check_structure.parse_front_matter(text)
+    assert meta is not None, "azure-terraform-waf/SKILL.md missing YAML frontmatter"
+    assert check_structure.yaml_problems(text) == []
+    assert meta.get("name") == "azure-terraform-waf"
+    description = meta.get("description", "")
+    assert isinstance(description, str)
+    assert 30 <= len(description) <= 1024
+    lowered_desc = description.lower()
+    assert "use quando" in lowered_desc or "use ao" in lowered_desc
+    assert "não use para" in lowered_desc
+    assert "{{" not in text
+
+
+def test_azure_terraform_waf_preserves_all_azure_architect_invariants() -> None:
+    """Requisito 2.2: azure-terraform-waf preserva 100% das invariantes de azure-architect."""
+    combined = _skill_bundle_text("azure-terraform-waf")
     required = (
+        "Well-Architected Framework",
+        "WAF",
+        "Cloud Adoption Framework",
+        "CAF",
+        "Managed Identit",
+        "OIDC",
+        "Workload Identity Federation",
+        "Client Secret",
+        "Access Keys",
+        "SAS",
+        "Azure Key Vault",
+        "rbac_authorization_enabled = true",
+        "soft_delete_retention_days",
+        "purge_protection_enabled = true",
+        "public_network_access_enabled = false",
+        "Private Endpoints",
+        "Private DNS Zones",
+        "NSG",
+        "TLS",
+        "1.2",
+        "RBAC",
+        "Menor Privilégio",
+        "environment",
+        "owner",
+        "cost_center",
+        "project",
+        "managed_by",
+        "CanNotDelete",
+        "Diagnostic Settings",
+        "Azure Verified Modules",
+        "AVM",
+        "azurerm",
+        "azapi",
+        "use_azuread_auth = true",
+        "moved",
+        "import",
+        "terraform fmt -check",
+        "terraform validate",
+        "tflint",
+        "checkov",
+        "trivy",
+        "conftest",
+        "terraform test",
+        "mock_provider",
+        "Azure MCP Server",
+        "@azure/mcp",
+        "microsoft/mcp",
+        "LLM01",
+        "ASI01",
+        "MCP03",
+        "LLM02",
+    )
+    assert missing_terms(combined, required) == []
+
+
+def test_azure_terraform_waf_references_urls_and_release_channels() -> None:
+    """Requisito 2.3: references/official-docs-and-releases.md com link relativo e URLs."""
+    skill_dir = PLUGIN / "skills" / "azure-terraform-waf"
+    skill_text = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    ref_rel = "references/official-docs-and-releases.md"
+    ref_path = skill_dir / ref_rel
+    assert ref_path.is_file(), f"missing azure-terraform-waf/{ref_rel}"
+    assert ref_rel in skill_text
+    assert check_structure._check_plugin_skills(PLUGIN, ROOT) == []  # pyright: ignore[reportPrivateUsage]
+
+    ref_text = ref_path.read_text(encoding="utf-8")
+    required_urls = (
+        "learn.microsoft.com",
+        "registry.terraform.io",
+        "developer.hashicorp.com",
+        "azure.microsoft.com/en-us/updates/",
+        "github.com/hashicorp/terraform-provider-azurerm/releases",
+        "github.com/Azure/terraform-provider-azapi/releases",
+        "azure.github.io/Azure-Verified-Modules/",
+    )
+    assert missing_terms(ref_text, required_urls) == []
+
+
+def test_anthropic_claude_api_skill_frontmatter_and_triggers() -> None:
+    """Requisito 3.1: anthropic-claude-api SKILL.md tem frontmatter YAML e gatilhos válidos."""
+    skill_path = PLUGIN / "skills" / "anthropic-claude-api" / "SKILL.md"
+    assert skill_path.is_file(), "missing plugin/skills/anthropic-claude-api/SKILL.md"
+    text = skill_path.read_text(encoding="utf-8")
+    meta = check_structure.parse_front_matter(text)
+    assert meta is not None, "anthropic-claude-api/SKILL.md missing YAML frontmatter"
+    assert check_structure.yaml_problems(text) == []
+    assert meta.get("name") == "anthropic-claude-api"
+    description = meta.get("description", "")
+    assert isinstance(description, str)
+    assert 30 <= len(description) <= 1024
+    lowered_desc = description.lower()
+    assert "use quando" in lowered_desc or "use ao" in lowered_desc
+    assert "não use para" in lowered_desc
+    assert "{{" not in text
+
+
+def test_anthropic_claude_api_preserves_invariants_and_reconciles_thinking() -> None:
+    """Requisito 3.2: preserva invariantes Anthropic e concilia Adaptive vs Extended Thinking."""
+    combined = _skill_bundle_text("anthropic-claude-api")
+    required = (
+        "Messages API",
+        "/v1/messages",
+        "Text Completions",
+        "AsyncAnthropic",
+        "Anthropic",
+        "@anthropic-ai/sdk",
+        "Prompt Caching",
+        "cache_control",
+        '"type": "ephemeral"',
+        "1024",
+        "2048",
+        "Adaptive Thinking",
+        "reasoning_effort",
+        "Extended Thinking",
+        "budget_tokens",
+        "max_tokens > budget_tokens",
+        "1.0",
+        "thinking",
+        "input_schema",
+        "tool_result",
+        "tool_use_id",
+        "Message Batches API",
+        "Exponential Backoff",
+        "Full Jitter",
+        "429",
+        "RateLimitError",
+        "529",
+        "OverloadedError",
+        "ANTHROPIC_API_KEY",
+        "150",
+        "200",
+        "CLAUDE.md",
+        "AGENTS.md",
+        "LLM01",
+        "ASI01",
+        "MCP03",
+        "LLM02",
+    )
+    assert missing_terms(combined, required) == []
+
+
+def test_anthropic_claude_api_references_urls_and_release_channels() -> None:
+    """Requisito 3.3: references/official-docs-and-releases.md com link relativo e URLs."""
+    skill_dir = PLUGIN / "skills" / "anthropic-claude-api"
+    skill_text = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    ref_rel = "references/official-docs-and-releases.md"
+    ref_path = skill_dir / ref_rel
+    assert ref_path.is_file(), f"missing anthropic-claude-api/{ref_rel}"
+    assert ref_rel in skill_text
+    assert check_structure._check_plugin_skills(PLUGIN, ROOT) == []  # pyright: ignore[reportPrivateUsage]
+
+    ref_text = ref_path.read_text(encoding="utf-8")
+    required_urls = (
+        "docs.anthropic.com",
+        "docs.anthropic.com/en/release-notes/overview",
+        "docs.anthropic.com/en/release-notes/api",
+        "docs.anthropic.com/en/docs/about-claude/models",
+        "docs.anthropic.com/en/docs/claude-code/release-notes",
+        "modelcontextprotocol.io/development/updates",
+        "github.com/anthropics/",
+    )
+    assert missing_terms(ref_text, required_urls) == []
+
+
+def test_databricks_exclusive_content_migrated_to_data_skills() -> None:
+    """Requisito 4.1: conteudo exclusivo de databricks-architect migrado para skills de dados."""
+    combined = "\n".join(
+        _skill_bundle_text(slug)
+        for slug in ("medallion-lakeflow", "spark-delta-optimization", "dataops-ci-cd")
+    )
+    required = (
+        "docs.databricks.com",
+        "learn.microsoft.com",
+        "docs.delta.io",
+        "spark.apache.org",
+        "https://docs.databricks.com/aws/en/release-notes/",
+        "https://docs.databricks.com/aws/en/release-notes/runtime/",
+        "https://docs.databricks.com/aws/en/dev-tools/cli/releases",
+        "Platform Release Notes",
+        "DBR",
+        "databricks",
+        "Spark Declarative Pipelines",
+        "Lakebase",
+        "Unity Catalog",
+        "SQL Warehouse",
+        "UniForm",
+        "Change Data Feed",
+        "MERGE INTO",
+        "replaceWhere",
+        "LLM01",
+        "ASI01",
+        "MCP03",
+        "LLM02",
+        "dbutils.secrets",
+    )
+    assert missing_terms(combined, required) == []
+
+
+def test_powerbi_exclusive_content_migrated_to_powerbi_pbip_tmdl() -> None:
+    """Requisito 4.2: conteudo exclusivo de powerbi-architect migrado para powerbi-pbip-tmdl."""
+    skill_dir = PLUGIN / "skills" / "powerbi-pbip-tmdl"
+    ref_path = skill_dir / "references" / "local-modeling-and-static-mode.md"
+    assert ref_path.is_file(), (
+        "missing powerbi-pbip-tmdl/references/local-modeling-and-static-mode.md"
+    )
+    combined = _skill_bundle_text("powerbi-pbip-tmdl")
+    required = (
+        "learn.microsoft.com",
+        "developer.microsoft.com",
+        "github.com/microsoft/powerbi-modeling-mcp/releases",
+        "escopo estritamente local",
+        "Power BI Service",
+        "Fabric remoto",
+        "Modo Estático",
+        "*.pbip",
+        "definition.pbism",
+        "database.tmdl",
+        "model.tmdl",
+        "relationships.tmdl",
+        "tables/*.tmdl",
+        "definition.pbir",
+        "definition/version.json",
+        "definition/report.json",
+        "definition/pages/pages.json",
+        "page.json",
+        "visual.json",
+        "ASI03",
+        "connection_operations",
+        "model_operations",
+        "dax_query_operations",
+        "accept_eula",
+        ".Report",
+        "--accept-eula",
+        "--read-only",
+        "MCP09",
+        "INFO.TABLES()",
+        "INFO.COLUMNS()",
+        "INFO.MEASURES()",
+        "INFO.RELATIONSHIPS()",
+        "lineageTag",
+        "compatibilityLevel",
+        "$schema",
+        "Entity",
+        "Property",
+        "byPath",
+        "FitToPage",
+        "1280x720",
+        ".pbi/localSettings.json",
+        ".pbi/cache.abf",
+        "LLM01",
+        "ASI01",
+        "MCP03",
+        "LLM02",
+    )
+    assert missing_terms(combined, required) == []
+
+
+def test_github_exclusive_content_migrated_to_pipeline_ci_cd() -> None:
+    """Requisito 4.3: conteudo exclusivo de github-architect migrado para pipeline-ci-cd."""
+    skill_dir = PLUGIN / "skills" / "pipeline-ci-cd"
+    ref_path = skill_dir / "references" / "finops-2026-and-releases.md"
+    assert ref_path.is_file(), "missing pipeline-ci-cd/references/finops-2026-and-releases.md"
+    combined = _skill_bundle_text("pipeline-ci-cd")
+    required = (
+        "docs.github.com",
+        "github.blog/changelog/label/github-actions/",
+        "actions/runner-images/releases",
+        "GitHub MCP",
+        "SHA-40",
+        "Environments",
+        "Rulesets",
+        "`gh`",
+        "$12",
+        "$18",
+        "ceil(1 min)",
         "ubuntu-slim",
         "ubuntu-24.04",
         "ubuntu-24.04-arm",
-        "ceil(1 min)",
         "P1",
         "P2b",
         "on.pull_request.paths",
         "push/main",
-        'actor.endswith("[bot]")',
-        "git -c core.quotePath=false diff --no-renames -z --name-only",
-        "prune-cache: true",
-        "retention-days: 3",
         "Cloud Build",
-        "linux/amd64",
-        "scope=",
+        "< 15%",
+        "< 8 GB",
+        "pytest --durations=25",
+        "vitest doctor",
+        "check_github_workflows.py",
+        "FINOPS-001",
+        "FINOPS-010",
+        "--strict-finops",
         "Orçamento Estimado por PR",
-        "min faturados",
-        "runner SKU",
-        "duplicação",
+        "LLM01",
+        "ASI01",
+        "MCP03",
+        "LLM02",
     )
-    assert missing_terms(text, required) == [], "github-architect.md missing FinOps 2026 terms"
-    assert "{{" not in text, "github-architect.md must not contain literal `{{`"
+    assert missing_terms(combined, required) == []
+    assert "{{" not in combined, "pipeline-ci-cd bundle must not contain literal `{{`"
+
+
+@pytest.mark.parametrize(("slug", "ref_rel"), AFFECTED_DOMAIN_SKILLS)
+def test_affected_domain_skills_have_positive_and_negative_triggers(
+    slug: str, ref_rel: str
+) -> None:
+    """Requisito 4.4: frontmatter YAML, gatilhos positivo/negativo e links para references/."""
+    skill_dir = PLUGIN / "skills" / slug
+    skill_path = skill_dir / "SKILL.md"
+    text = skill_path.read_text(encoding="utf-8")
+    meta = check_structure.parse_front_matter(text)
+    assert meta is not None, f"{slug}/SKILL.md missing YAML frontmatter"
+    assert check_structure.yaml_problems(text) == []
+    assert meta.get("name") == slug
+    description = meta.get("description", "")
+    assert isinstance(description, str)
+    assert 30 <= len(description) <= 1024
+    lowered_desc = description.lower()
+    assert "use quando" in lowered_desc or "use ao" in lowered_desc, (
+        f"{slug} description missing positive trigger (`Use quando` or `Use ao`)"
+    )
+    assert "não use para" in lowered_desc, (
+        f"{slug} description missing negative trigger (`Não use para`)"
+    )
+    assert ref_rel in text, f"{slug}/SKILL.md must link to `{ref_rel}`"
+    assert (skill_dir / ref_rel).is_file(), f"missing {slug}/{ref_rel}"
+    assert check_structure._check_plugin_skills(PLUGIN, ROOT) == []  # pyright: ignore[reportPrivateUsage]
+
+
+def test_create_specialist_is_strictly_local_only() -> None:
+    """Requisito 6.1: create-specialist define apenas .agents/agents/<dominio>-architect.md."""
+    skill_path = PLUGIN / "skills" / "create-specialist" / "SKILL.md"
+    text = skill_path.read_text(encoding="utf-8")
+
+    assert ".agents/agents/<dominio>-architect.md" in text
+    assert "plugin/agents/" not in text
+    assert "plugin/rules/AGENTS.md" not in text
+    assert "SUBAGENTS" not in text
+
+
+def test_create_specialist_requires_four_triage_criteria() -> None:
+    """Requisito 6.2: create-specialist exige triagem objetiva com os 4 critérios pré-criação."""
+    skill_path = PLUGIN / "skills" / "create-specialist" / "SKILL.md"
+    text = skill_path.read_text(encoding="utf-8")
+    lowered = text.lower()
+
+    assert "triagem" in lowered
+    assert "mcp" in lowered
+    assert "bulk_data" in text
+    assert "paralelismo" in lowered
+    assert "read-only" in lowered or "somente leitura" in lowered
+    assert "non-author" in lowered or "não-autor" in lowered
+    assert "researcher" in lowered
+
+
+def test_create_specialist_uses_internal_anonymous_example() -> None:
+    """Requisito 6.3: substitui ../../agents/databricks-architect.md por exemplar interno."""
+    skill_dir = PLUGIN / "skills" / "create-specialist"
+    skill_text = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    example_rel = "resources/specialist-example.md"
+    example_path = skill_dir / example_rel
+
+    assert "../../agents/databricks-architect.md" not in skill_text
+    assert example_rel in skill_text
+    assert example_path.is_file(), f"missing create-specialist/{example_rel}"
+
+    ex_text = example_path.read_text(encoding="utf-8")
+    meta = check_structure.parse_front_matter(ex_text)
+    assert meta is not None, "specialist-example.md missing YAML frontmatter"
+    assert check_structure.yaml_problems(ex_text) == []
+    assert meta.get("name") == "billing-ledger-architect"
+    subagent_val = meta.get("subagent", "")
+    main_agent_val = meta.get("mainAgent", "")
+    assert isinstance(subagent_val, str) and subagent_val.lower() == "true"
+    assert isinstance(main_agent_val, str) and main_agent_val.lower() == "false"
+    assert meta.get("tools") == "[read_file, search_web]"
+    assert "{{" not in ex_text
+    assert check_structure.check_leaks(ROOT) == []
+
+    required = (
+        "Nível 1",
+        "Nível 2",
+        "Nível 3",
+        "Release Notes",
+        "Invariantes",
+        "LLM01",
+        "ASI01",
+        "MCP03",
+        "LLM02",
+        "send_message",
+        "VEREDITO: PASS",
+        "VEREDITO: FAIL",
+    )
+    assert missing_terms(ex_text, required) == []
+    assert check_structure._check_plugin_skills(PLUGIN, ROOT) == []  # pyright: ignore[reportPrivateUsage]
+
+
+def test_create_specialist_description_reflects_local_scope() -> None:
+    """Requisito 6.4: description de create-specialist reflete escopo local e limites."""
+    skill_path = PLUGIN / "skills" / "create-specialist" / "SKILL.md"
+    text = skill_path.read_text(encoding="utf-8")
+    meta = check_structure.parse_front_matter(text)
+    assert meta is not None, "create-specialist/SKILL.md missing YAML frontmatter"
+    assert check_structure.yaml_problems(text) == []
+    assert meta.get("name") == "create-specialist"
+
+    description = meta.get("description", "")
+    assert isinstance(description, str)
+    assert 30 <= len(description) <= 1024
+    assert ".agents/agents/" in description
+    lowered_desc = description.lower()
+    assert "use quando" in lowered_desc or "use ao" in lowered_desc
+    assert "não use para" in lowered_desc
 
 
 def _skill_relative_refs(text: str) -> set[str]:
