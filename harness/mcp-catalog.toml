@@ -21,7 +21,7 @@ required_ro_markers = []
 auth_model = "none"
 required_scopes = []
 required_env_vars = []
-recommended_scope = "project"
+recommended_scope = "user"
 context_loading_policy = "eager-subset"
 eager_tools = ["open_spec_board"]
 domains = ["spec-driven", "core"]
@@ -33,20 +33,20 @@ ingests_untrusted_content = false
 external_egress_or_write = false
 
 [servers.snippets.antigravity]
-config_path = ".agents/mcp_config.json"
+config_path = "~/.gemini/config/mcp_config.json"
 server_key = "spec-board-mcp"
-config = { command = "node", args = ["packages/spec-board-mcp/dist/server.mjs", "--workspace", "."] }
+config = { command = "node", args = ["/path/to/ai-harness/packages/spec-board-mcp/dist/server.mjs"] }
 
 [servers.snippets.claude_code]
-config_path = ".mcp.json"
+config_path = "~/.claude.json"
 server_key = "spec-board-mcp"
-config = { type = "stdio", command = "node", args = ["packages/spec-board-mcp/dist/server.mjs", "--workspace", "."] }
+config = { type = "stdio", command = "node", args = ["/path/to/ai-harness/packages/spec-board-mcp/dist/server.mjs"] }
 
 [servers.snippets.claude_desktop]
 mode = "stdio-json"
 config_path = "claude_desktop_config.json"
 server_key = "spec-board-mcp"
-config = { command = "node", args = ["/path/to/repo/packages/spec-board-mcp/dist/server.mjs", "--workspace", "/path/to/repo"] }
+config = { command = "node", args = ["/path/to/ai-harness/packages/spec-board-mcp/dist/server.mjs", "--workspace", "/path/to/consumer-repo"] }
 
 [[servers]]
 id = "microsoft-learn"

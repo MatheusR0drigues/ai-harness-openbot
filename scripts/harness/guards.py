@@ -2078,7 +2078,7 @@ def _privileged_shell_reason(
             continue
         if category:
             return (
-                f"shell modification targeting privileged {category} configuration "
+                f"shell access/modification targeting privileged {category} configuration "
                 f"(`{tok}`) requires the human directly (see `docs/adr/`)."
             )
     pattern = _find_privileged_pattern(args) if mutating_find else None

@@ -39,7 +39,7 @@ from config import ConfigError, HarnessConfig
 from verify import RunResult
 
 REPO_ROOT = config.REPO_ROOT
-KIT_VERSION = "0.19.1"
+KIT_VERSION = "0.19.2"
 MIN_PYTHON = (3, 11)
 PROBE_TIMEOUT = 10
 HARNESS_TOOLS = frozenset({"ruff", "pyright", "pytest"})

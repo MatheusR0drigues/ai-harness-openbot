@@ -154,7 +154,7 @@ def test_catalog_initial_inventory_11_servers() -> None:
     spec_board = by_id["spec-board-mcp"]
     assert spec_board.transport == "stdio"
     assert spec_board.read_only_enforced is True
-    assert spec_board.recommended_scope == "project"
+    assert spec_board.recommended_scope == "user"
     pkg_json_path = REPO_ROOT / "packages" / "spec-board-mcp" / "package.json"
     if pkg_json_path.is_file():
         pkg_json = json.loads(pkg_json_path.read_text(encoding="utf-8"))
@@ -168,6 +168,13 @@ def test_catalog_initial_inventory_11_servers() -> None:
             f"spec-board-mcp {client} snippet must target dist/server.mjs"
         )
         assert not any(arg.endswith("dist/server.js") for arg in sb_args)
+    assert spec_board.snippets["antigravity"]["config_path"] == "~/.gemini/config/mcp_config.json"
+    assert spec_board.snippets["claude_code"]["config_path"] == "~/.claude.json"
+    for client in ("antigravity", "claude_code"):
+        sb_cfg = cast(dict[str, object], spec_board.snippets[client]["config"])
+        sb_args = [str(item) for item in cast(list[object], sb_cfg.get("args", []))]
+        assert sb_args[0].startswith("/"), f"spec-board-mcp {client} must use absolute path"
+        assert "--workspace" not in sb_args, f"spec-board-mcp {client} must omit --workspace"
 
     ms_learn = by_id["microsoft-learn"]
     assert ms_learn.maturity == "GA"

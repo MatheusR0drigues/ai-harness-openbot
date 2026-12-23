@@ -1,6 +1,6 @@
 # ai-harness
 
-Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.19.1** (licença [MIT](LICENSE)).
+Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.19.2** (licença [MIT](LICENSE)).
 
 O `ai-harness` transforma qualquer repositório em um ambiente seguro e verificável para agentes: regras universais em PT-BR, skills de workflow, subagentes nativos, hooks de ciclo de vida, guardas de segurança em tempo real e gates determinísticos. A partir da v0.4.0, tudo isso é projetado **dentro do próprio repositório** por um único comando (`cli.py init`), sem depender de instalação global ([ADR-0038](docs/adr/0038-standalone-kit-and-opensource-packaging.md)).
 
@@ -8,6 +8,11 @@ O `ai-harness` transforma qualquer repositório em um ambiente seguro e verific�
 > Em runtime, todos os scripts do harness (`scripts/harness/`, `plugin/scripts/` e `harness/packs/`) dependem apenas da biblioteca padrão do Python (`>= 3.11`, `[project] dependencies = []`). Ferramentas como `pytest`, `ruff` e `pyright` são usadas apenas no desenvolvimento do próprio `ai-harness` via `uv`.
 
 ---
+
+## O que mudou na v0.19.2
+
+- **Resolução de workspace, diagnóstico `VALIDATOR_UNSUPPORTED` e endurecimento do `spec-board-mcp`:** `spec-board-mcp` passa a resolver a raiz na ordem `--workspace` → `SPEC_BOARD_WORKSPACE` → `CLAUDE_PROJECT_DIR` → `process.cwd()` (com `.trim()`), exibe `Workspace: <raiz>` no resumo, no painel (`data-testid="workspace-root"`) e em todos os erros, detecta validadores legados sem `--json` devolvendo `VALIDATOR_UNSUPPORTED` com raiz, script encontrado e orientação de atualização (somente após falha de parse JSON `spec-state.v1` e com inspeção limitada anti-ReDoS), confina `validate_spec.py` ao workspace via `realpath`, usa apenas Python do sistema com allowlist mínima de variáveis de ambiente e atualiza `harness/mcp-catalog.toml` + `README.md` para exemplo de consumidor em escopo `user`.
+- **Mensagem clara na guarda `privileged_config` ([ADR-0064](docs/adr/0064-privileged-guard-access-message.md)):** mantém inalterado o bloqueio de Python inline com `extra_args` referenciando `.mcp.json` ou arquivos privilegiados em `scripts/harness/guards.py`, corrigindo o motivo para `shell access/modification targeting privileged ...`.
 
 ## O que mudou na v0.19.1
 

@@ -36,7 +36,7 @@ Servidores remotos não permitem pinagem local de binário; aplique todos os con
 
 ## Orçamento de Contexto e Tríade Letal (`MCP10` / `LLM10`)
 
-- **Camada global (`user`):** limite o escopo global do usuário a **`<= 2` servidores MCP 1P** de uso transversal (preferencialmente somente leitura, sem acesso a dados privados).
+- **Camada global (`user`):** limite o escopo global do usuário a **`<= 2` servidores MCP 1P** de uso transversal (preferencialmente somente leitura, sem acesso a dados privados); servidores `stdio` locais somente leitura do próprio harness (como `spec-board-mcp`, com allowlist mínima de ambiente e confinamento ao workspace confiável) podem ser registrados em escopo `user` para acompanhar sessões em repositórios consumidores.
 - **Camada de projeto (`project`):** utilize carregamento diferido (**Tool Search** / *deferred loading*) e limite `eager_tools` (e ferramentas marcadas com `eager`) a **`<= 2` por servidor**.
 - **Identidade e OAuth 2.1:** use tokens de curta duração com escopos mínimos; nunca reutilize chaves administrativas amplas.
 - **Isolamento de Tríade Letal (`MCP10`):** audite a combinação booleana `reads_private_data`, `ingests_untrusted_content` e `external_egress_or_write` (`trifecta_audit`). Nunca combine os três vetores ativos no mesmo contexto sem mediação humana explícita e controles DLP. Defina timeouts explícitos e limites de payload nas respostas (LLM10).
