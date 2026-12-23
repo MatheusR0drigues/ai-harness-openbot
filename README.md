@@ -1,6 +1,6 @@
 # ai-harness
 
-Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.19.0** (licença [MIT](LICENSE)).
+Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.19.1** (licença [MIT](LICENSE)).
 
 O `ai-harness` transforma qualquer repositório em um ambiente seguro e verificável para agentes: regras universais em PT-BR, skills de workflow, subagentes nativos, hooks de ciclo de vida, guardas de segurança em tempo real e gates determinísticos. A partir da v0.4.0, tudo isso é projetado **dentro do próprio repositório** por um único comando (`cli.py init`), sem depender de instalação global ([ADR-0038](docs/adr/0038-standalone-kit-and-opensource-packaging.md)).
 
@@ -8,6 +8,11 @@ O `ai-harness` transforma qualquer repositório em um ambiente seguro e verific�
 > Em runtime, todos os scripts do harness (`scripts/harness/`, `plugin/scripts/` e `harness/packs/`) dependem apenas da biblioteca padrão do Python (`>= 3.11`, `[project] dependencies = []`). Ferramentas como `pytest`, `ruff` e `pyright` são usadas apenas no desenvolvimento do próprio `ai-harness` via `uv`.
 
 ---
+
+## O que mudou na v0.19.1
+
+- **Reescrita estrita de caminhos `<alvo>/.harness/` em `.md` e endurecimento de `check_structure.py` ([ADR-0063](docs/adr/0063-strict-dotdir-markdown-rewrite-and-structure-gate.md)):** `init.py` passa a reescrever caminhos `<alvo>/.harness/` (incluindo `harness/mcp-catalog.toml`, `harness/packs/` e `harness/baseline.json`) e, no dialeto Claude, `.claude/rules/{core,project}/` nos `.md` instalados preservando `scripts/harness/cli.py init`, `<ai-harness>/...`, `origin/main:...` e citações legadas em `adocao.md`; o `CLAUDE.md` global do plugin (`<espelho>/plugin/rules/CLAUDE.md`) reconhece ambos os layouts (`verify.py`); `check_structure.py` remove a tolerância `_dotdir_equivalent_exists` e passa a reprovar caminhos legados em `.md` `kit-owned` de consumidores `<alvo>/.harness/`.
+- **Migração seletiva de `anti-patterns.md` (Opção A) e baseline PBIP (`K-02`/`K-03`):** o exportador Claude atualiza `paths:` apenas na migração flat→project com entrada única igual ao filtro legado plano (`anti-patterns.md` fora de `project/`, preservando filtros customizados como `projetos-power-bi` e emitindo apenas `WARNING:` se já migrado pós-`v0.18.0`); `init.py` migra `<alvo>/harness/pbip-sanity-baseline.json` atomicamente sem sobrescrever nem apagar legado divergente, e `check_pbip_sanity.py` mantém fallback somente leitura com aviso em `stderr` (`--write-baseline` sempre em `<alvo>/.harness/`).
 
 ## O que mudou na v0.19.0
 

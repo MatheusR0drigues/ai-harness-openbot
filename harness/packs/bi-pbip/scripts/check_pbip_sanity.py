@@ -122,6 +122,32 @@ def _resolve_baseline_rel(root: Path) -> Path:
     return BASELINE_REL
 
 
+def _resolve_read_baseline_path(root_resolved: Path, default_rel: Path) -> tuple[Path, list[str]]:
+    primary = (root_resolved / default_rel).resolve()
+    warnings: list[str] = []
+    if default_rel == DOTDIR_BASELINE_REL:
+        legacy = (root_resolved / BASELINE_REL).resolve()
+        try:
+            legacy.relative_to(root_resolved)
+            legacy_within = True
+        except ValueError:
+            legacy_within = False
+        if primary.is_file():
+            if legacy_within and legacy.is_file():
+                warnings.append(
+                    f"Baseline legada ignorada em favor de {DOTDIR_BASELINE_REL.as_posix()}: "
+                    f"{BASELINE_REL.as_posix()}"
+                )
+            return primary, warnings
+        if legacy_within and legacy.is_file():
+            warnings.append(
+                f"Usando baseline legada {BASELINE_REL.as_posix()} em fallback somente "
+                f"leitura; migre para {DOTDIR_BASELINE_REL.as_posix()} com `init`."
+            )
+            return legacy, warnings
+    return primary, warnings
+
+
 def _is_ignored(path: Path, root: Path) -> bool:
     try:
         rel_parts = path.resolve().relative_to(root.resolve()).parts
@@ -761,6 +787,7 @@ def main(argv: list[str] | None = None) -> int:
             target_paths = filtered
 
     default_baseline_rel = _resolve_baseline_rel(root_resolved)
+    baseline_warnings: list[str] = []
     if explicit_baseline is not None:
         raw_baseline = (
             explicit_baseline
@@ -774,8 +801,15 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
-    else:
+    elif write_mode:
         baseline_path = (root_resolved / default_baseline_rel).resolve()
+    else:
+        baseline_path, baseline_warnings = _resolve_read_baseline_path(
+            root_resolved, default_baseline_rel
+        )
+
+    for msg in baseline_warnings:
+        print(f"[pbip-sanity][warning] {msg}", file=sys.stderr)
 
     if write_mode:
         label = explicit_baseline if explicit_baseline is not None else default_baseline_rel

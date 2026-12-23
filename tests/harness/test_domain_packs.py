@@ -1199,3 +1199,117 @@ def test_pbip_sanity_resolves_dotdir_baseline_past_dot_filter(
     assert (legacy / "harness" / "pbip-sanity-baseline.json").is_file()
     assert pbip_mod.main(["--root", str(legacy)]) == 0
     capsys.readouterr()
+
+
+def test_pbip_sanity_reads_legacy_baseline_fallback_with_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proj = tmp_path / "dotdir_fallback"
+    tables_dir = proj / "Modelo.SemanticModel" / "definition" / "tables"
+    tables_dir.mkdir(parents=True)
+    (proj / ".git").mkdir()
+    (proj / ".harness").mkdir()
+    (proj / ".harness" / "config.toml").write_text('[project]\nname = "bi"\n', encoding="utf-8")
+    (tables_dir / "Medidas.tmdl").write_text(
+        "table Medidas\n\tmeasure Simples = [A] / [B]\n", encoding="utf-8"
+    )
+    (proj / "harness").mkdir()
+    valid_baseline = json.dumps(
+        {
+            "version": 1,
+            "entries": [
+                {
+                    "path": "Modelo.SemanticModel/definition/tables/Medidas.tmdl",
+                    "measure": "Simples",
+                    "rule": "dax-divide",
+                }
+            ],
+        }
+    )
+    (proj / "harness" / "pbip-sanity-baseline.json").write_text(
+        valid_baseline + "\n", encoding="utf-8"
+    )
+    capsys.readouterr()
+
+    # 1) Legacy fallback in .harness/ layout succeeds (0) with read-only migration warning.
+    assert pbip_mod.main(["--root", str(proj)]) == 0
+    err = capsys.readouterr().err
+    assert "[pbip-sanity][warning]" in err
+    assert "harness/pbip-sanity-baseline.json" in err
+
+    # 2) Invalid JSON in legacy fallback fails closed (exit 1).
+    (proj / "harness" / "pbip-sanity-baseline.json").write_text("{invalid", encoding="utf-8")
+    assert pbip_mod.main(["--root", str(proj)]) == 1
+    assert "[pbip-sanity] Baseline invalida:" in capsys.readouterr().err
+
+    # 3) When both exist, .harness/ takes precedence and warns about remaining legacy file.
+    (proj / ".harness" / "pbip-sanity-baseline.json").write_text(
+        valid_baseline + "\n", encoding="utf-8"
+    )
+    other_baseline = json.dumps(
+        {
+            "version": 1,
+            "entries": [
+                {
+                    "path": "Modelo.SemanticModel/definition/tables/Medidas.tmdl",
+                    "measure": "Outra",
+                    "rule": "dax-divide",
+                }
+            ],
+        }
+    )
+    (proj / "harness" / "pbip-sanity-baseline.json").write_text(
+        other_baseline + "\n", encoding="utf-8"
+    )
+    assert pbip_mod.main(["--root", str(proj)]) == 0
+    both_err = capsys.readouterr().err
+    assert "[pbip-sanity][warning]" in both_err
+    assert "harness/pbip-sanity-baseline.json" in both_err
+
+    # 4) --write-baseline without --baseline in .harness/ writes only .harness/, keeping legacy.
+    proj_write = tmp_path / "dotdir_write"
+    write_tables = proj_write / "Modelo.SemanticModel" / "definition" / "tables"
+    write_tables.mkdir(parents=True)
+    (proj_write / ".git").mkdir()
+    (proj_write / ".harness").mkdir()
+    (proj_write / ".harness" / "config.toml").write_text(
+        '[project]\nname = "bi"\n', encoding="utf-8"
+    )
+    (write_tables / "Medidas.tmdl").write_text(
+        "table Medidas\n\tmeasure Simples = [A] / [B]\n", encoding="utf-8"
+    )
+    (proj_write / "harness").mkdir()
+    legacy_untouched = b'{"version": 1, "entries": []}\n'
+    (proj_write / "harness" / "pbip-sanity-baseline.json").write_bytes(legacy_untouched)
+
+    assert pbip_mod.main(["--root", str(proj_write), "--write-baseline"]) == 0
+    capsys.readouterr()
+    assert (proj_write / ".harness" / "pbip-sanity-baseline.json").is_file()
+    assert (proj_write / "harness" / "pbip-sanity-baseline.json").read_bytes() == legacy_untouched
+
+    # 5) Legacy symlink resolving outside repo root is NOT read as fallback.
+    proj_escape = tmp_path / "dotdir_escape"
+    esc_tables = proj_escape / "Modelo.SemanticModel" / "definition" / "tables"
+    esc_tables.mkdir(parents=True)
+    (proj_escape / ".git").mkdir()
+    (proj_escape / ".harness").mkdir()
+    (proj_escape / ".harness" / "config.toml").write_text(
+        '[project]\nname = "bi"\n', encoding="utf-8"
+    )
+    (esc_tables / "Medidas.tmdl").write_text(
+        "table Medidas\n\tmeasure Simples = [A] / [B]\n", encoding="utf-8"
+    )
+    (proj_escape / "harness").mkdir()
+    legacy_link_path = proj_escape / "harness" / "pbip-sanity-baseline.json"
+    outside = tmp_path / "outside_baseline.json"
+    outside.write_text(valid_baseline + "\n", encoding="utf-8")
+
+    orig_resolve = Path.resolve
+
+    def _fake_resolve(self: Path, strict: bool = False) -> Path:
+        return outside if self == legacy_link_path else orig_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", _fake_resolve)
+    assert pbip_mod.main(["--root", str(proj_escape)]) == 1
+    esc_err = capsys.readouterr().err
+    assert "dax" in esc_err.lower() or "divide" in esc_err.lower()
