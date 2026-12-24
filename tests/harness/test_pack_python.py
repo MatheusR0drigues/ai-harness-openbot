@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -326,6 +327,64 @@ def test_determinism_empty_include_falls_back_to_tests_with_exempt_paths(tmp_pat
 
     write(tmp_path / "tests" / "test_dirty.py", NON_DETERMINISTIC)
     assert check_test_determinism.main([], tmp_path) == 1
+
+
+def test_static_include_roots_limit_walk_and_wildcard_falls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(
+        tmp_path / "harness.toml",
+        '[project]\nname = "demo"\n\n[determinism]\ninclude = ["tests/unit/**"]\n',
+    )
+    write(tmp_path / "tests" / "unit" / "test_clean.py", DETERMINISTIC)
+    write(tmp_path / "tests" / "unit" / "sub" / "test_dirty.py", NON_DETERMINISTIC)
+    write(tmp_path / "src" / "app.py", NON_DETERMINISTIC)
+    write(tmp_path / "docs" / "extra" / "helper.py", NON_DETERMINISTIC)
+
+    walked_roots: list[Path] = []
+    real_walk = os.walk
+
+    def spy_walk(top: Path | str, *args: object, **kwargs: object) -> object:
+        walked_roots.append(Path(top).resolve())
+        return real_walk(top, *args, **kwargs)  # type: ignore[arg-type]  # Req 3.5: forward os.walk in spy
+
+    monkeypatch.setattr(check_test_determinism.os, "walk", spy_walk)
+
+    assert check_test_determinism.main([], tmp_path) == 1
+    assert walked_roots == [(tmp_path / "tests" / "unit").resolve()]
+    capsys.readouterr()
+
+    # Wildcard at pattern start falls back safely to walking repo root.
+    walked_roots.clear()
+    write(
+        tmp_path / "harness.toml",
+        '[project]\nname = "demo"\n\n[determinism]\ninclude = ["**/test_*.py"]\n',
+    )
+    assert check_test_determinism.main([], tmp_path) == 1
+    assert tmp_path.resolve() in walked_roots
+    capsys.readouterr()
+
+    # Overlapping prefixes deduplicate roots and avoid duplicate findings.
+    walked_roots.clear()
+    write(
+        tmp_path / "harness.toml",
+        '[project]\nname = "demo"\n\n[determinism]\ninclude = ["tests/**", "tests/unit/**"]\n',
+    )
+    assert check_test_determinism.main([], tmp_path) == 1
+    out = capsys.readouterr().out
+    assert walked_roots == [(tmp_path / "tests").resolve()]
+    assert out.count("tests/unit/sub/test_dirty.py:7:") == 1
+
+
+def test_excluded_dirs_prune_caches(tmp_path: Path) -> None:
+    assert {".pytest_cache", ".ruff_cache", ".mypy_cache"} <= check_test_determinism.EXCLUDED_DIRS
+
+    clean = write(tmp_path / "tests" / "test_clean.py", DETERMINISTIC)
+    write(tmp_path / "tests" / ".pytest_cache" / "v" / "test_bad.py", NON_DETERMINISTIC)
+    write(tmp_path / "tests" / ".ruff_cache" / "0.1" / "test_bad.py", NON_DETERMINISTIC)
+    write(tmp_path / "tests" / ".mypy_cache" / "3.11" / "test_bad.py", NON_DETERMINISTIC)
+
+    assert check_test_determinism.iter_python_files(tmp_path / "tests") == [clean]
 
 
 @pytest.mark.parametrize(

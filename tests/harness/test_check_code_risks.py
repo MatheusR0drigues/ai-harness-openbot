@@ -283,3 +283,85 @@ def test_harness_own_sources_are_clean() -> None:
 
 def test_repository_is_clean_under_the_real_configuration() -> None:
     assert check_code_risks.main([]) == 0
+
+
+def test_scan_files_filters_include_and_rules_before_stat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(tmp_path, "docs/readme.md", "plain\n")
+    write(tmp_path, "src/notes.md", "plain\n")
+    write(tmp_path, "src/config.toml", "[a]\nb = 1\n")
+    write(tmp_path, "other/bad.py", "value = eval(payload)\n")
+    write(tmp_path, "src/app.py", "value = eval(payload)\n")
+    write(tmp_path, "src/ui.ts", "element.innerHTML = userInput;\n")
+    write(tmp_path, "src/nb.ipynb", notebook({"cell_type": "code", "source": "eval(payload)\n"}))
+
+    all_files = [
+        tmp_path / "docs/readme.md",
+        tmp_path / "src/notes.md",
+        tmp_path / "src/config.toml",
+        tmp_path / "other/bad.py",
+        tmp_path / "src/app.py",
+        tmp_path / "src/ui.ts",
+        tmp_path / "src/nb.ipynb",
+    ]
+    is_file_calls: list[Path] = []
+    original_is_file = Path.is_file
+
+    def spy_is_file(self: Path) -> bool:
+        is_file_calls.append(self)
+        return original_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", spy_is_file)
+
+    findings = check_code_risks.scan_files(all_files, tmp_path, include=("src/**",))
+
+    assert sorted(is_file_calls) == sorted(
+        [
+            tmp_path / "src/app.py",
+            tmp_path / "src/ui.ts",
+            tmp_path / "src/nb.ipynb",
+        ]
+    )
+    assert sorted((f.path, f.rule) for f in findings) == [
+        ("src/app.py", "dynamic-evaluation"),
+        ("src/nb.ipynb", "dynamic-evaluation"),
+        ("src/ui.ts", "dom-injection"),
+    ]
+    static_prefixes = (
+        check_code_risks._static_include_prefixes  # pyright: ignore[reportPrivateUsage]
+    )
+    assert static_prefixes(["scripts/**", "harness/packs/**", "tools/**"]) == (
+        "scripts",
+        "harness/packs",
+        "tools",
+    )
+    assert static_prefixes(["**/app.py"]) is None
+    assert static_prefixes(["src/**", "*.py"]) is None
+    assert static_prefixes(["src/foo"]) is None
+    assert static_prefixes(["../scripts/**"]) is None
+    assert static_prefixes([]) is None
+
+
+def test_main_static_prefixes_respect_gitignore_in_git_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    import check_secrets
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    write_core(repo)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (repo / ".gitignore").write_text("scripts/ignored.py\n", encoding="utf-8")
+    (repo / "harness.toml").write_text(
+        '[project]\nname = "demo"\n\n[code_risks]\ninclude = ["scripts/**"]\n',
+        encoding="utf-8",
+    )
+    (repo / "scripts").mkdir()
+    (repo / "scripts" / "clean.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "scripts" / "ignored.py").write_text("eval(user_input)\n", encoding="utf-8")
+    monkeypatch.delenv(check_secrets.INVENTORY_ENV, raising=False)
+
+    assert check_code_risks.main([], root=repo, config_path=repo / "harness.toml") == 0

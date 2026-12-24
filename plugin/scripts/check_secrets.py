@@ -29,6 +29,7 @@ import stat
 # Bandit B404: only `git ls-files` runs, with a fixed argv list and no shell.
 import subprocess  # nosec B404
 import sys
+import tempfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -60,6 +61,9 @@ def _load_config_module() -> Any:
 _CONFIG_MODULE = _load_config_module()
 REPO_ROOT: Path = _CONFIG_MODULE.REPO_ROOT if _CONFIG_MODULE is not None else find_repo_root()
 ALLOW_MARKER = "secret-scan: allow"
+INVENTORY_ENV = "AI_HARNESS_FILE_INVENTORY"
+INVENTORY_VERSION = "v1"
+_INVENTORY_MAX_BYTES = 33_554_432
 MAX_FILE_BYTES = 1_000_000
 GIT_TIMEOUT = 30
 BINARY_SNIFF_BYTES = 8192
@@ -439,22 +443,31 @@ def _rule_matches(rule: str, candidate: str, is_dir: bool) -> bool | None:
     return (not negate) if matched else None
 
 
-def is_ignored(rel: str, rules: Sequence[str]) -> bool:
+def is_ignored(
+    rel: str,
+    rules: Sequence[str],
+    _cache: dict[tuple[str, bool], bool] | None = None,
+) -> bool:
     """Minimal .gitignore semantics on a POSIX path relative to the repository root.
 
     A pattern containing `/` is anchored to the root, a trailing `/` matches directories only,
     `!` re-includes and the last matching rule wins. As in git, a file inside an ignored
     directory cannot be re-included.
     """
+    cache = {} if _cache is None else _cache
     parts = rel.split("/")
     for depth in range(1, len(parts) + 1):
         candidate = "/".join(parts[:depth])
         is_dir = depth < len(parts)
-        ignored = False
-        for rule in rules:
-            decision = _rule_matches(rule, candidate, is_dir)
-            if decision is not None:
-                ignored = decision
+        key = (candidate, is_dir)
+        ignored = cache.get(key)
+        if ignored is None:
+            ignored = False
+            for rule in rules:
+                decision = _rule_matches(rule, candidate, is_dir)
+                if decision is not None:
+                    ignored = decision
+            cache[key] = ignored
         if ignored:
             return True
     return False
@@ -556,29 +569,38 @@ def _dir_inside_base(
     return inside
 
 
-def candidate_files(root: Path) -> list[Path] | None:
-    """Tracked plus untracked, not ignored files that exist under `root`; None when git cannot say.
+def collect_git_inventory(
+    root: Path, pathspecs: Sequence[str] = ()
+) -> tuple[list[Path], frozenset[str]] | None:
+    """Collect `(candidate_files, tracked_set)` in a single `git ls-files -t -z` call.
 
     `core.fsmonitor=false` keeps a tampered `.git/config` from running a command during the
-    listing. Entries that leave `root` (through `..` or a symbolic link) are dropped.
+    listing, and `core.quotePath=false` avoids C-escaped paths. Entries that leave `root`
+    (through `..` or a symbolic link) are dropped.
     """
     if not (root / ".git").exists():
         return None
+    argv = [
+        "git",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.quotePath=false",
+        "-C",
+        str(root),
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-t",
+    ]
+    if pathspecs:
+        argv.extend(["--", *pathspecs])
     try:
         # Bandit B603, B607: fixed argv without a shell; `git` is the user's own tool on PATH.
         completed = subprocess.run(  # nosec B603 B607
-            [
-                "git",
-                "-c",
-                "core.fsmonitor=false",
-                "-C",
-                str(root),
-                "ls-files",
-                "-z",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-            ],
+            argv,
             capture_output=True,
             timeout=GIT_TIMEOUT,
             check=False,
@@ -594,24 +616,141 @@ def candidate_files(root: Path) -> list[Path] | None:
         return None
     dir_cache: dict[Path, bool] = {base: True}
     found: set[Path] = set()
-    for entry in completed.stdout.decode("utf-8", errors="replace").split("\0"):
-        if not entry:
+    tracked: set[str] = set()
+    for record in completed.stdout.decode("utf-8", errors="replace").split("\0"):
+        if not record:
+            continue
+        tag, sep, entry = record.partition(" ")
+        if sep != " " or len(tag) != 1 or not entry:
             continue
         candidate = Path(os.path.normpath(base / entry))
         if not candidate.is_relative_to(base):
             continue
         try:
             mode = candidate.lstat().st_mode
+            valid = False
             if stat.S_ISLNK(mode):
                 if candidate.resolve().is_relative_to(resolved_base) and candidate.is_file():
-                    found.add(candidate)
+                    valid = True
             elif stat.S_ISREG(mode) and _dir_inside_base(
                 candidate.parent, base, resolved_base, dir_cache
             ):
+                valid = True
+            if valid:
                 found.add(candidate)
+                if tag != "?":
+                    tracked.add(candidate.relative_to(base).as_posix())
         except OSError:
             continue
-    return sorted(found)
+    return sorted(found), frozenset(tracked)
+
+
+def write_inventory_file(root: Path) -> Path | None:
+    """Serialize `collect_git_inventory(root)` to a temporary `v1` file for shared gates."""
+    inventory = collect_git_inventory(root)
+    if inventory is None:
+        return None
+    files, tracked_set = inventory
+    try:
+        resolved_root = str(root.resolve())
+    except OSError:
+        return None
+    base = Path(os.path.normpath(root))
+    records = [INVENTORY_VERSION, resolved_root]
+    for path in files:
+        try:
+            rel = path.relative_to(base).as_posix()
+        except ValueError:
+            rel = relative(path, root)
+        tag = "T" if rel in tracked_set else "U"
+        records.append(f"{tag}\t{rel}")
+    payload = ("\0".join(records) + "\0").encode("utf-8")
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            prefix="ai-harness-inv-",
+            suffix=".bin",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(payload)
+        return tmp_path
+    except OSError:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        return None
+
+
+def read_inventory_file(path: Path, root: Path) -> tuple[list[Path], frozenset[str]] | None:
+    """Validate and load a `v1` inventory file for `root`; return None on any violation."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_size > _INVENTORY_MAX_BYTES:
+        return None
+    try:
+        text = path.read_bytes().decode("utf-8", errors="strict")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not text.endswith("\0"):
+        return None
+    records = text[:-1].split("\0")
+    if len(records) < 2 or records[0] != INVENTORY_VERSION:
+        return None
+    try:
+        resolved_base = root.resolve()
+    except OSError:
+        return None
+    if records[1] != str(resolved_base):
+        return None
+    base = Path(os.path.normpath(root))
+    dir_cache: dict[Path, bool] = {base: True}
+    found: set[Path] = set()
+    tracked: set[str] = set()
+    for record in records[2:]:
+        tag, sep, relpath = record.partition("\t")
+        if sep != "\t" or "\t" in relpath or tag not in ("T", "U") or not relpath:
+            return None
+        if "\\" in relpath or relpath.startswith("/"):
+            return None
+        pure = PurePosixPath(relpath)
+        if pure.is_absolute() or ".." in pure.parts:
+            return None
+        if len(relpath) >= 2 and relpath[1] == ":" and relpath[0].isalpha():
+            return None
+        candidate = Path(os.path.normpath(base / relpath))
+        if not candidate.is_relative_to(base):
+            return None
+        try:
+            cand_mode = candidate.lstat().st_mode
+        except OSError:
+            continue
+        if stat.S_ISLNK(cand_mode):
+            try:
+                if not (candidate.resolve().is_relative_to(resolved_base) and candidate.is_file()):
+                    return None
+            except OSError:
+                return None
+        elif not stat.S_ISREG(cand_mode) or not _dir_inside_base(
+            candidate.parent, base, resolved_base, dir_cache
+        ):
+            return None
+        found.add(candidate)
+        if tag == "T":
+            tracked.add(candidate.relative_to(base).as_posix())
+    return sorted(found), frozenset(tracked)
+
+
+def candidate_files(root: Path) -> list[Path] | None:
+    """Tracked plus untracked, not ignored files that exist under `root`; None when git cannot say.
+
+    `core.fsmonitor=false` keeps a tampered `.git/config` from running a command during the
+    listing. Entries that leave `root` (through `..` or a symbolic link) are dropped.
+    """
+    inventory = collect_git_inventory(root)
+    return None if inventory is None else inventory[0]
 
 
 def git_tracked_files(root: Path) -> frozenset[str] | None:
@@ -653,13 +792,14 @@ def scan_files(
     With `explicit=True` (paths named on the command line) ignored files are scanned as well.
     """
     rules = load_gitignore(root)
+    ignored_cache: dict[tuple[str, bool], bool] = {}
     tracked_set = tracked(root)
     findings: list[Finding] = []
     for path in files:
         rel = relative(path, root)
         if is_excluded(rel, path.name, exempt) or not path.is_file():
             continue
-        ignored = is_ignored(rel, rules)
+        ignored = is_ignored(rel, rules, ignored_cache)
         is_tracked = tracked_set is not None and rel in tracked_set
         if is_sensitive_file(path.name):
             if is_tracked:
@@ -696,8 +836,13 @@ def load_settings(
 
 
 def expand_targets(args: Sequence[str], root: Path) -> list[Path]:
-    """Without arguments, the git candidate listing (disk walk when git cannot answer)."""
+    """Without arguments, the inventory/git candidate listing (disk walk when git cannot answer)."""
     if not args:
+        inv_raw = os.environ.get(INVENTORY_ENV)
+        if inv_raw:
+            inv = read_inventory_file(Path(inv_raw), root)
+            if inv is not None:
+                return inv[0]
         candidates = candidate_files(root)
         return list(iter_repo_files(root)) if candidates is None else candidates
     targets: list[Path] = []
@@ -894,13 +1039,35 @@ def main(
             return 1
         findings = scan_diff_text(diff_text, exempt, extra, safe_values, safe_patterns)
     else:
-        files = expand_targets(parsed.paths, effective_root)
+        if parsed.paths:
+            files = expand_targets(parsed.paths, effective_root)
+            tracked_fn: TrackedFiles = git_tracked_files
+        else:
+            inv_raw = os.environ.get(INVENTORY_ENV)
+            inv = read_inventory_file(Path(inv_raw), effective_root) if inv_raw else None
+            if inv is None:
+                inv = collect_git_inventory(effective_root)
+            if inv is not None:
+                files, tracked_set = inv
+
+                def _known_tracked(_root: Path) -> frozenset[str]:
+                    return tracked_set
+
+                tracked_fn = _known_tracked
+            else:
+                files = list(iter_repo_files(effective_root))
+
+                def _unknown_tracked(_root: Path) -> None:
+                    return None
+
+                tracked_fn = _unknown_tracked
         findings = scan_files(
             files,
             effective_root,
             exempt,
             extra,
             safe_values,
+            tracked=tracked_fn,
             explicit=bool(parsed.paths),
             safe_patterns=safe_patterns,
         )

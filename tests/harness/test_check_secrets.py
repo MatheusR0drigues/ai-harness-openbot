@@ -416,6 +416,8 @@ def test_candidate_files_uses_fixed_argv(tmp_path: Path, monkeypatch: pytest.Mon
         "git",
         "-c",
         "core.fsmonitor=false",
+        "-c",
+        "core.quotePath=false",
         "-C",
         str(tmp_path),
         "ls-files",
@@ -423,6 +425,7 @@ def test_candidate_files_uses_fixed_argv(tmp_path: Path, monkeypatch: pytest.Mon
         "--cached",
         "--others",
         "--exclude-standard",
+        "-t",
     ]
     assert kwargs["timeout"] == check_secrets.GIT_TIMEOUT
     assert kwargs.get("shell", False) is False
@@ -842,3 +845,197 @@ def test_safe_value_patterns_release_the_unquoted_assignment_too() -> None:
 
     assert _rules(line, "run.sh") == ["unquoted-secret-assignment"]
     assert check_secrets.scan_text(line, "run.sh", safe_patterns=VAULT_PATTERNS) == []
+
+
+def test_plugin_copy_is_byte_identical() -> None:
+    source = (check_secrets.REPO_ROOT / "scripts" / "harness" / "check_secrets.py").read_bytes()
+    plugin = (check_secrets.REPO_ROOT / "plugin" / "scripts" / "check_secrets.py").read_bytes()
+
+    assert plugin == source
+
+
+def test_collect_git_inventory_runs_single_git_ls_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    git(tmp_path, "init", "-q")
+    make_repo(tmp_path, ".env\ntracked_ignored.py\nignored_untracked.py\n")
+    (tmp_path / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    (tmp_path / "tracked_ignored.py").write_text(f"k = '{AWS_KEY}'\n", encoding="utf-8")
+    (tmp_path / "clean.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "ignored_untracked.py").write_text(f"k = '{AWS_KEY}'\n", encoding="utf-8")
+    git(tmp_path, "add", "-f", ".env", "tracked_ignored.py", "clean.py")
+
+    calls: list[list[str]] = []
+    real_run = subprocess.run
+
+    def spy_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(list(args))
+        return real_run(args, **kwargs)  # type: ignore[arg-type, return-value]  # spy delegates directly to subprocess.run
+
+    monkeypatch.setattr(check_secrets.subprocess, "run", spy_run)
+
+    code = check_secrets.main([], root=tmp_path, config_path=tmp_path / "missing.toml")
+    out = capsys.readouterr().out
+
+    assert code == 1
+    assert len(calls) == 1
+    [git_args] = calls
+    assert "ls-files" in git_args
+    assert "-t" in git_args
+    assert "-z" in git_args
+    assert "core.quotePath=false" in git_args
+    assert "core.fsmonitor=false" in git_args
+    assert ".env: [sensitive-file-tracked]" in out
+    assert "tracked_ignored.py:1: [aws-access-key-id]" in out
+    assert "ignored_untracked.py" not in out
+
+
+def test_scan_files_memoizes_gitignore_and_preserves_tracked_sensitive_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rules_text = "*.local.json\n!keep.local.json\nshared/ignored/\n!shared/ignored/keep.py\n.env\n"
+    root = make_repo(tmp_path, rules_text)
+    files_to_create = {
+        "shared/sub/a.py": "x = 1\n",
+        "shared/sub/b.py": "x = 2\n",
+        "shared/sub/c.py": f"k = '{AWS_KEY}'\n",
+        "shared/sub/d.local.json": f"k = '{AWS_KEY}'\n",
+        "shared/ignored/keep.py": f"k = '{AWS_KEY}'\n",
+        "keep.local.json": f"k = '{AWS_KEY}'\n",
+        ".env": "A=1\n",
+    }
+    created: list[Path] = []
+    for rel, content in files_to_create.items():
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        created.append(target)
+
+    rule_calls: list[tuple[str, bool]] = []
+    real_rule_matches = check_secrets._rule_matches  # pyright: ignore[reportPrivateUsage]
+
+    def spy_rule_matches(rule: str, candidate: str, is_dir: bool) -> bool | None:
+        rule_calls.append((candidate, is_dir))
+        return real_rule_matches(rule, candidate, is_dir)
+
+    monkeypatch.setattr(check_secrets, "_rule_matches", spy_rule_matches)
+
+    findings = check_secrets.scan_files(created, root, tracked=lambda _root: frozenset({".env"}))
+
+    assert sorted((f.path, f.rule) for f in findings) == [
+        (".env", "sensitive-file-tracked"),
+        ("keep.local.json", "aws-access-key-id"),
+        ("shared/sub/c.py", "aws-access-key-id"),
+    ]
+    num_rules = len(check_secrets.load_gitignore(root))
+    assert rule_calls.count(("shared", True)) == num_rules
+    assert rule_calls.count(("shared/sub", True)) == num_rules
+
+
+def test_inventory_file_roundtrip_validation_and_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    make_repo(repo, "ignored.py\n")
+    (repo / "tracked.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "untracked.py").write_text("y = 2\n", encoding="utf-8")
+    (repo / "ignored.py").write_text("z = 3\n", encoding="utf-8")
+    git(repo, "add", ".gitignore", "tracked.py")
+
+    inv_path = check_secrets.write_inventory_file(repo)
+    assert inv_path is not None
+    try:
+        raw = inv_path.read_bytes()
+        resolved = str(repo.resolve()).encode("utf-8")
+        assert raw.startswith(b"v1\0" + resolved + b"\0")
+        assert b"T\ttracked.py\0" in raw
+        assert b"U\tuntracked.py\0" in raw
+        assert b"ignored.py" not in raw
+
+        loaded = check_secrets.read_inventory_file(inv_path, repo)
+        assert loaded is not None
+        files, tracked_set = loaded
+        assert sorted(check_secrets.relative(p, repo) for p in files) == [
+            ".gitignore",
+            "tracked.py",
+            "untracked.py",
+        ]
+        assert tracked_set == frozenset({".gitignore", "tracked.py"})
+
+        other_root = tmp_path / "other"
+        other_root.mkdir()
+        assert check_secrets.read_inventory_file(inv_path, other_root) is None
+
+        bad_version = tmp_path / "bad_ver.bin"
+        bad_version.write_bytes(raw.replace(b"v1\0", b"v2\0", 1))
+        assert check_secrets.read_inventory_file(bad_version, repo) is None
+
+        traversal = tmp_path / "traversal.bin"
+        traversal.write_bytes(b"v1\0" + resolved + b"\0T\t../fora.py\0")
+        assert check_secrets.read_inventory_file(traversal, repo) is None
+
+        real_lstat = Path.lstat
+
+        def symlink_lstat(self: Path) -> object:
+            res = real_lstat(self)
+            if self == inv_path:
+                import os as _os
+                import stat as _stat
+
+                return _os.stat_result((_stat.S_IFLNK | 0o777, *res[1:]))
+            return res
+
+        with monkeypatch.context() as mp:
+            mp.setattr(Path, "lstat", symlink_lstat)
+            assert check_secrets.read_inventory_file(inv_path, repo) is None
+
+        monkeypatch.setenv(check_secrets.INVENTORY_ENV, str(traversal))
+        fallback_targets = check_secrets.expand_targets([], repo)
+        assert sorted(check_secrets.relative(p, repo) for p in fallback_targets) == [
+            ".gitignore",
+            "tracked.py",
+            "untracked.py",
+        ]
+
+        monkeypatch.setenv(check_secrets.INVENTORY_ENV, str(inv_path))
+        explicit_targets = check_secrets.expand_targets(["ignored.py"], repo)
+        assert [check_secrets.relative(p, repo) for p in explicit_targets] == ["ignored.py"]
+    finally:
+        inv_path.unlink(missing_ok=True)
+
+
+def test_read_inventory_file_rejects_leaf_symlink_escape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    outside = tmp_path / "outside.py"
+    outside.write_text("x = 1\n", encoding="utf-8")
+    link = repo / "escape.py"
+    link.write_text("placeholder\n", encoding="utf-8")
+
+    inv = tmp_path / "inv_escape.bin"
+    inv.write_bytes(b"v1\0" + str(repo.resolve()).encode("utf-8") + b"\0U\tescape.py\0")
+
+    real_lstat = Path.lstat
+    real_resolve = Path.resolve
+
+    def fake_lstat(self: Path) -> object:
+        res = real_lstat(self)
+        if self == link:
+            import os as _os
+            import stat as _stat
+
+            return _os.stat_result((_stat.S_IFLNK | 0o777, *res[1:]))
+        return res
+
+    def fake_resolve(self: Path, strict: bool = False) -> Path:
+        if self == link:
+            return outside.resolve(strict=strict)
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+    assert check_secrets.read_inventory_file(inv, repo) is None

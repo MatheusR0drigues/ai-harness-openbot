@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import io
+import os
 import subprocess
 import sys
+import threading
 from collections.abc import Sequence
 from pathlib import Path
+from typing import cast
 
+import check_secrets
 import pytest
 import verify
 from config import Gate
@@ -609,3 +613,360 @@ def test_verify_dotdir_messages_and_hints_reference_dotdir_paths(
     assert ".harness/config.toml" in bad_out
     assert ".harness/core.toml" in bad_out
     assert ".harness/runtime/config.py" in bad_out
+
+
+def test_run_subprocess_inherits_bytecode_env_without_hardcoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen_envs: list[dict[str, str]] = []
+
+    def fake_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        env = kwargs.get("env")
+        assert isinstance(env, dict)
+        env_map = cast(dict[object, object], env)
+        seen_envs.append({str(k): str(v) for k, v in env_map.items()})
+        return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr(verify.subprocess, "run", fake_run)
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    monkeypatch.setenv(check_secrets.INVENTORY_ENV, str(tmp_path / "spoofed.bin"))
+
+    # Testing internal env construction directly against D1 / D2 contract.
+    verify._run_subprocess(["tool"], 5, tmp_path)  # pyright: ignore[reportPrivateUsage]
+    assert seen_envs[-1]["PYTHONUTF8"] == "1"
+    assert "PYTHONDONTWRITEBYTECODE" not in seen_envs[-1]
+    assert check_secrets.INVENTORY_ENV not in seen_envs[-1]
+
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "0")
+    verify._run_subprocess(  # pyright: ignore[reportPrivateUsage]  # Testing extra_env override.
+        ["tool"],
+        5,
+        tmp_path,
+        extra_env={check_secrets.INVENTORY_ENV: str(tmp_path / "real.bin")},
+    )
+    assert seen_envs[-1]["PYTHONUTF8"] == "1"
+    assert seen_envs[-1]["PYTHONDONTWRITEBYTECODE"] == "0"
+    assert seen_envs[-1][check_secrets.INVENTORY_ENV] == str(tmp_path / "real.bin")
+
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    verify._run_subprocess(["tool"], 5, tmp_path)  # pyright: ignore[reportPrivateUsage]  # D1
+    assert seen_envs[-1]["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert check_secrets.INVENTORY_ENV not in seen_envs[-1]
+
+
+def test_subprocess_runner_prefers_local_venv_for_uv_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    venv_bin = (
+        tmp_path / ".venv" / "Scripts" / "ruff.exe"
+        if os.name == "nt"
+        else tmp_path / ".venv" / "bin" / "ruff"
+    )
+    venv_bin.parent.mkdir(parents=True)
+    venv_bin.write_text("", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    def fake_run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr(verify.subprocess, "run", fake_run)
+
+    result = verify.subprocess_runner(["uv", "run", "ruff", "check", "."], 30, cwd=tmp_path)
+
+    assert result == RunResult(0, "ok\n")
+    assert calls == [[str(venv_bin), "check", "."]]
+    assert verify.resolve_command(("uv", "run", "ruff", "check", ".")) == [
+        "uv",
+        "run",
+        "ruff",
+        "check",
+        ".",
+    ]
+
+
+def test_subprocess_runner_keeps_uv_run_when_flags_or_binary_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    venv_bin = (
+        tmp_path / ".venv" / "Scripts" / "ruff.exe"
+        if os.name == "nt"
+        else tmp_path / ".venv" / "bin" / "ruff"
+    )
+    venv_bin.parent.mkdir(parents=True)
+    venv_bin.write_text("", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    def fake_run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(list(argv))
+        if argv[0] == "uv" and "--no-sync" in argv:
+            raise FileNotFoundError("uv")
+        return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr(verify.subprocess, "run", fake_run)
+
+    flag_res = verify.subprocess_runner(
+        ["uv", "run", "--with", "foo", "ruff", "check"], 30, cwd=tmp_path
+    )
+    missing_res = verify.subprocess_runner(["uv", "run", "mypy", "."], 30, cwd=tmp_path)
+    fallback_res = verify.subprocess_runner(
+        ["uv", "run", "--no-sync", "ruff", "check"], 30, cwd=tmp_path
+    )
+
+    assert flag_res == RunResult(0, "ok\n")
+    assert missing_res == RunResult(0, "ok\n")
+    assert fallback_res == RunResult(0, "ok\n")
+    assert calls == [
+        ["uv", "run", "--with", "foo", "ruff", "check"],
+        ["uv", "run", "mypy", "."],
+        ["uv", "run", "--no-sync", "ruff", "check"],
+        [str(venv_bin), "check"],
+    ]
+
+
+def test_resolve_jobs_cli_env_and_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(verify.JOBS_ENV, raising=False)
+    monkeypatch.setattr(verify.os, "cpu_count", lambda: 12)
+    assert verify.default_jobs() == 4
+    assert verify.resolve_jobs() == 4
+
+    monkeypatch.setattr(verify.os, "cpu_count", lambda: 2)
+    assert verify.default_jobs() == 2
+    assert verify.resolve_jobs() == 2
+
+    monkeypatch.setattr(verify.os, "cpu_count", lambda: None)
+    assert verify.default_jobs() == 1
+
+    monkeypatch.setenv(verify.JOBS_ENV, "3")
+    assert verify.resolve_jobs() == 3
+    assert verify.resolve_jobs(2) == 2
+
+    for bad in (0, -2):
+        with pytest.raises(ValueError):
+            verify.resolve_jobs(bad)
+
+    for bad_env in ("0", "-1", "abc"):
+        monkeypatch.setenv(verify.JOBS_ENV, bad_env)
+        with pytest.raises(ValueError):
+            verify.resolve_jobs()
+
+    path = write_config(tmp_path, ["core"])
+    monkeypatch.delenv(verify.JOBS_ENV, raising=False)
+    assert verify.main(["--jobs", "0"], runner=FakeRunner(), config_path=path, root=tmp_path) == 1
+    with pytest.raises(SystemExit) as exc_info:
+        verify.main(["--jobs", "abc"], runner=FakeRunner())
+    assert exc_info.value.code == 2
+
+    monkeypatch.setenv(verify.JOBS_ENV, "0")
+    assert verify.main([], runner=FakeRunner(), config_path=path, root=tmp_path) == 1
+    monkeypatch.setenv(verify.JOBS_ENV, "abc")
+    assert verify.main([], runner=FakeRunner(), config_path=path, root=tmp_path) == 1
+
+
+def test_run_gates_parallel_preserves_order_skipped_and_external_mode(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    barrier = threading.Barrier(3, timeout=2.0)
+
+    def concurrent_runner(command: Sequence[str], _timeout: int) -> RunResult:
+        _ = command
+        barrier.wait()
+        return RunResult(0, "ok")
+
+    gates = (
+        gate("a"),
+        gate("tf", requires_glob="infra/**/*.tf"),
+        gate("b"),
+        gate("c"),
+    )
+    ok, report = verify.run_gates(gates, concurrent_runner, root=tmp_path, max_workers=4)
+
+    assert ok
+    assert report.splitlines() == [
+        f"{verify.SUCCESS_BANNER} (a, b, c)",
+        "SKIPPED: tf (requires_glob infra/**/*.tf matched no file)",
+    ]
+
+    timeout_runner = FakeRunner({"b": RunResult(verify.TIMEOUT_EXIT, "command timed out after 7s")})
+    ok_to, report_to = verify.run_gates(
+        (gate("a"), gate("b"), gate("c")), timeout_runner, root=tmp_path, max_workers=4
+    )
+    assert not ok_to
+    assert report_to.startswith("Passed: a\nGATE FAILED: b (exit code 124)")
+
+    missing_runner = FakeRunner({"b": RunResult(verify.NOT_FOUND_EXIT, "executable `x` not found")})
+    ok_nf, report_nf = verify.run_gates(
+        (gate("a"), gate("b"), gate("c")), missing_runner, root=tmp_path, max_workers=4
+    )
+    assert not ok_nf
+    assert report_nf.startswith("Passed: a\nGATE FAILED: b (exit code 127)")
+
+    target = tmp_path / "ext_target"
+    target.mkdir()
+    (target / "app.py").write_text("x = 1\n", encoding="utf-8")
+    ext_cfg = tmp_path / "external.toml"
+    ext_cfg.write_text(
+        '[project]\nname = "ext"\n\n'
+        '[[gates]]\nname = "g1"\ncommand = ["python", "g1"]\nhint = "h"\ngroup = "stack"\n'
+        '[[gates]]\nname = "tf"\ncommand = ["python", "tf"]\nhint = "h"\n'
+        'group = "stack"\nrequires_glob = "**/*.tf"\n'
+        '[[gates]]\nname = "g2"\ncommand = ["python", "g2"]\nhint = "h"\ngroup = "stack"\n',
+        encoding="utf-8",
+    )
+    ext_barrier = threading.Barrier(2, timeout=2.0)
+
+    def external_runner(_command: Sequence[str], _timeout: int) -> RunResult:
+        ext_barrier.wait()
+        return RunResult(0, "ok")
+
+    code = verify.main(
+        ["--repo-root", str(target), "--config", str(ext_cfg), "--group", "stack", "--jobs", "4"],
+        runner=external_runner,
+    )
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out.splitlines() == [
+        f"{verify.SUCCESS_BANNER} (g1, g2)",
+        "SKIPPED: tf (requires_glob **/*.tf matched no file)",
+    ]
+
+
+def test_run_gates_parallel_reports_earliest_config_failure_deterministically(
+    tmp_path: Path,
+) -> None:
+    g2_failed = threading.Event()
+
+    def raced_runner(command: Sequence[str], _timeout: int) -> RunResult:
+        name = command[-1]
+        if name == "g2":
+            g2_failed.set()
+            return RunResult(1, "g2 failure noise")
+        assert g2_failed.wait(timeout=2.0)
+        if name == "g0":
+            return RunResult(1, "g0 line1\ng0 line2")
+        return RunResult(0, "ok")
+
+    gates = (gate("g0"), gate("g1"), gate("g2"))
+    ok, report = verify.run_gates(gates, raced_runner, root=tmp_path, max_workers=4)
+
+    assert not ok
+    assert report.startswith("Passed: (none)\nGATE FAILED: g0 (exit code 1)")
+    assert "--- output ---\ng0 line1\ng0 line2\n--- fix hint ---" in report
+    assert "g2 failure noise" not in report
+
+
+def test_verify_injects_and_cleans_inventory_and_strips_spoofed_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (repo / ".gitignore").write_text("ignored.py\n", encoding="utf-8")
+    (repo / "clean.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "extra.py").write_text("y = 2\n", encoding="utf-8")
+    (repo / "ignored.py").write_text("z = 3\n", encoding="utf-8")
+    subprocess.run(["git", "add", ".gitignore", "clean.py"], cwd=repo, check=True)
+
+    spoofed = tmp_path / "spoofed_inv.bin"
+    spoofed.write_bytes(b"spoofed")
+    monkeypatch.setenv(check_secrets.INVENTORY_ENV, str(spoofed))
+
+    gates = (
+        Gate("secrets", ("python", "scripts/harness/check_secrets.py"), "h", "core", fast=True),
+        Gate("untrusted", ("python", "scripts/harness/check_untrusted.py"), "h", "core", fast=True),
+        Gate("lint", ("uv", "run", "ruff", "check", "."), "h", "harness", fast=True),
+    )
+
+    fail_on: set[str] = set()
+    seen_inv_paths: list[Path] = []
+    seen_non_consumer_env: list[bool] = []
+    lock = threading.Lock()
+
+    real_run = subprocess.run
+
+    def spy_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[object]:
+        if argv and argv[0] == "git":
+            return real_run(argv, **kwargs)  # type: ignore[arg-type, return-value]  # delegate git ls-files
+        env = kwargs.get("env")
+        assert isinstance(env, dict)
+        env_map = {str(k): str(v) for k, v in cast(dict[object, object], env).items()}
+        cmd_str = " ".join(argv)
+        if "check_secrets.py" in cmd_str or "check_untrusted.py" in cmd_str:
+            inv_raw = env_map.get(check_secrets.INVENTORY_ENV)
+            assert inv_raw is not None
+            assert inv_raw != str(spoofed)
+            inv_file = Path(inv_raw)
+            assert inv_file.is_file()
+            loaded = check_secrets.read_inventory_file(inv_file, repo)
+            assert loaded is not None
+            loaded_files, _ = loaded
+            assert sorted(check_secrets.relative(p, repo) for p in loaded_files) == [
+                ".gitignore",
+                "clean.py",
+                "extra.py",
+            ]
+            with lock:
+                seen_inv_paths.append(inv_file)
+            if any(target in cmd_str for target in fail_on):
+                return subprocess.CompletedProcess(argv, 1, stdout="finding\n", stderr="")
+            return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
+        with lock:
+            seen_non_consumer_env.append(check_secrets.INVENTORY_ENV in env_map)
+        return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr(verify.subprocess, "run", spy_run)
+
+    ok_pass, _ = verify.run_gates(
+        gates, verify.subprocess_runner, root=repo, harness_root=verify.REPO_ROOT, max_workers=2
+    )
+    assert ok_pass
+    assert len(seen_inv_paths) == 2
+    assert seen_inv_paths[0] == seen_inv_paths[1]
+    assert seen_non_consumer_env == [False]
+    assert not seen_inv_paths[0].exists()
+
+    seen_inv_paths.clear()
+    seen_non_consumer_env.clear()
+    fail_on.add("check_untrusted.py")
+    ok_fail, report_fail = verify.run_gates(
+        gates, verify.subprocess_runner, root=repo, harness_root=verify.REPO_ROOT, max_workers=2
+    )
+    assert not ok_fail
+    assert "GATE FAILED: untrusted" in report_fail
+    assert seen_inv_paths
+    assert not seen_inv_paths[0].exists()
+
+
+def test_run_gates_parallel_handles_cancelled_pending_futures(tmp_path: Path) -> None:
+    gate1_started = threading.Event()
+    release_gate1 = threading.Event()
+
+    def runner(command: Sequence[str], timeout: int) -> RunResult:
+        _ = timeout
+        name = command[-1]
+        if name == "g0":
+            gate1_started.wait(timeout=2.0)
+            return RunResult(1, "g0-failed-early")
+        if name == "g1":
+            gate1_started.set()
+            release_gate1.wait(timeout=2.0)
+            return RunResult(0, "ok")
+        return RunResult(0, "should-be-cancelled")
+
+    def _release_soon() -> None:
+        gate1_started.wait(timeout=2.0)
+        release_gate1.set()
+
+    releaser = threading.Thread(target=_release_soon, daemon=True)
+    releaser.start()
+    ok, report = verify.run_gates(
+        (gate("g0"), gate("g1"), gate("g2"), gate("g3")),
+        runner,
+        root=tmp_path,
+        max_workers=2,
+    )
+    releaser.join(timeout=2.0)
+
+    assert not ok
+    assert report.startswith("Passed: (none)\nGATE FAILED: g0")
+    assert "g0-failed-early" in report

@@ -123,10 +123,13 @@ def protected_paths(paths: Sequence[str], cwd: str, root: Path = REPO_ROOT) -> T
     return tuple(dict.fromkeys(found))
 
 
+def _repo_hash(root: Path) -> str:
+    return hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:16]
+
+
 def _journal_path(root: Path, state_dir: Path, session: str) -> Path:
-    repo = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:16]
     safe_session = SESSION_SAFE.sub("_", session or "default")[:80]
-    return state_dir / "integrity-{}-{}.json".format(repo, safe_session)
+    return state_dir / "integrity-{}-{}.json".format(_repo_hash(root), safe_session)
 
 
 def _digest(data: bytes) -> str:
@@ -247,13 +250,16 @@ def recover_integrity_snapshot(
     state_dir: Path = STATE_DIR,
     now: Optional[float] = None,
     import_fn: Callable[[], None] = _default_import_check,
+    session_id: Optional[str] = None,
 ) -> Tuple[bool, str]:
     """Restore one recent matching journal after an import-time failure."""
     current_time = time.time() if now is None else now
     failed = _failure_paths(exc, root)
     candidates: List[Tuple[Path, List[Tuple[Path, bytes]]]] = []
+    expired_journals: List[Path] = []
     invalid = False
-    journals: List[Path] = sorted(state_dir.glob("integrity-*.json")) if state_dir.is_dir() else []
+    pattern = "integrity-{}-*.json".format(_repo_hash(root))
+    journals: List[Path] = sorted(state_dir.glob(pattern)) if state_dir.is_dir() else []
     for journal in journals:
         try:
             loaded: object = json.loads(journal.read_text(encoding="utf-8"))
@@ -268,19 +274,27 @@ def recover_integrity_snapshot(
             invalid = True
             continue
         if document.get("root") != str(root.resolve()):
+            invalid = True
             continue
         created = document.get("created")
-        if not isinstance(created, (int, float)) or not 0 <= current_time - created <= SNAPSHOT_TTL:
+        if not isinstance(created, (int, float)) or current_time - created < 0:
             invalid = True
             continue
         files = _validated_files(document, root)
-        relative_paths: Set[str] = {
-            _norm(path.relative_to(root.resolve()).as_posix()) for path, _data in files or []
-        }
         if files is None:
             invalid = True
-        elif failed & relative_paths:
+            continue
+        if current_time - created > SNAPSHOT_TTL:
+            expired_journals.append(journal)
+            continue
+        relative_paths: Set[str] = {
+            _norm(path.relative_to(root.resolve()).as_posix()) for path, _data in files
+        }
+        if failed & relative_paths:
             candidates.append((journal, files))
+    if session_id is not None:
+        expected_journal = _journal_path(root, state_dir, session_id)
+        candidates = [item for item in candidates if item[0] == expected_journal]
     if invalid or len(candidates) != 1:
         detail = "no recent matching snapshot" if not invalid else "no recent valid snapshot"
         return False, detail + "; recovery remains fail-closed"
@@ -301,6 +315,9 @@ def recover_integrity_snapshot(
         )
     with contextlib.suppress(FileNotFoundError):
         journal.unlink()
+    for stale in expired_journals:
+        with contextlib.suppress(FileNotFoundError):
+            stale.unlink()
     names = ", ".join(path.name for path, _data in changed)
     return True, "restored the last known-good bytes for {}".format(names)
 

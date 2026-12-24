@@ -19,25 +19,29 @@ def _gate(name: str, command: tuple[str, ...] = ("uv", "run", "pytest")) -> Gate
     return Gate(name=name, command=command, hint=f"fix {name}", group="stack")
 
 
-def test_verify_disables_bytecode_and_injects_env_var(
+def test_verify_inherits_bytecode_env_and_forces_utf8(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    seen_env: dict[str, str] = {}
+    seen_envs: list[dict[str, str]] = []
 
     def fake_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         env = kwargs.get("env")
         assert isinstance(env, dict)
         env_map = cast(dict[object, object], env)
-        seen_env.update({str(k): str(v) for k, v in env_map.items()})
+        seen_envs.append({str(k): str(v) for k, v in env_map.items()})
         return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
 
     monkeypatch.setattr(verify.subprocess, "run", fake_run)
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    result_default = verify.subprocess_runner(["tool", "--check"], 5, cwd=tmp_path)
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    result_explicit = verify.subprocess_runner(["tool", "--check"], 5, cwd=tmp_path)
 
-    result = verify.subprocess_runner(["tool", "--check"], 5, cwd=tmp_path)
-
-    assert sys.dont_write_bytecode is True
-    assert result == RunResult(0, "ok\n")
-    assert seen_env.get("PYTHONDONTWRITEBYTECODE") == "1"
+    assert result_default == RunResult(0, "ok\n")
+    assert result_explicit == RunResult(0, "ok\n")
+    assert seen_envs[0].get("PYTHONUTF8") == "1"
+    assert "PYTHONDONTWRITEBYTECODE" not in seen_envs[0]
+    assert seen_envs[1].get("PYTHONDONTWRITEBYTECODE") == "1"
 
 
 @pytest.mark.parametrize("error_cls", [FileNotFoundError, PermissionError])
@@ -85,11 +89,13 @@ def test_subprocess_runner_prefers_venv_binary_on_uv_permission_error(
 
     monkeypatch.setattr(verify.subprocess, "run", fake_run)
 
-    result = verify.subprocess_runner(["uv", "run", "pytest", "-k", "smoke"], 10, cwd=tmp_path)
+    result = verify.subprocess_runner(
+        ["uv", "run", "--no-sync", "pytest", "-k", "smoke"], 10, cwd=tmp_path
+    )
 
     assert result == RunResult(0, "ok\n")
     assert calls == [
-        ["uv", "run", "pytest", "-k", "smoke"],
+        ["uv", "run", "--no-sync", "pytest", "-k", "smoke"],
         [str(venv_bin), "-k", "smoke"],
     ]
 

@@ -1,6 +1,6 @@
 # ai-harness
 
-Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.19.2** (licença [MIT](LICENSE)).
+Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.20.0** (licença [MIT](LICENSE)).
 
 O `ai-harness` transforma qualquer repositório em um ambiente seguro e verificável para agentes: regras universais em PT-BR, skills de workflow, subagentes nativos, hooks de ciclo de vida, guardas de segurança em tempo real e gates determinísticos. A partir da v0.4.0, tudo isso é projetado **dentro do próprio repositório** por um único comando (`cli.py init`), sem depender de instalação global ([ADR-0038](docs/adr/0038-standalone-kit-and-opensource-packaging.md)).
 
@@ -8,6 +8,12 @@ O `ai-harness` transforma qualquer repositório em um ambiente seguro e verific�
 > Em runtime, todos os scripts do harness (`scripts/harness/`, `plugin/scripts/` e `harness/packs/`) dependem apenas da biblioteca padrão do Python (`>= 3.11`, `[project] dependencies = []`). Ferramentas como `pytest`, `ruff` e `pyright` são usadas apenas no desenvolvimento do próprio `ai-harness` via `uv`.
 
 ---
+
+## O que mudou na v0.20.0
+
+- **Otimização de desempenho de CPU, gates, hooks e suíte `pytest` ([ADR-0065](docs/adr/0065-harness-performance-hooks-and-concurrency-isolation.md)):**
+  - **Execução paralela e I/O reduzido em `verify.py` e sensores `stdlib`:** `scripts/harness/verify.py` passa a executar gates em paralelo (`--jobs N` / `HARNESS_VERIFY_JOBS`) com relatório determinístico, despacho direto para executáveis em `.venv` (com fallback para `uv run`), herança de `PYTHONDONTWRITEBYTECODE` e inventário compartilhado anti-spoofing `AI_HARNESS_FILE_INVENTORY` consumido por `check_secrets.py` (espelho byte-idêntico em `plugin/scripts/check_secrets.py`), `check_untrusted.py` e `check_code_risks.py`, além de otimizações em `check_structure.py`, `check_test_determinism.py` e cache de configuração em `scripts/harness/guards.py`.
+  - **Latência de hooks, remoção de grupos *no-op* e isolamento em `/swarm`:** `scripts/harness/hook.py` adota importação preguiçosa de `guards`, fast-path zero-git em `resolve_stop_root` e lockfile atômico `verify-<repo_sha16>.lock` em `fast_verify`; o kit remove os grupos *no-op* de invocação (`dialect.TEMPLATE_GROUPS` / `dialect.RENDERED_EVENTS`) mantendo compatibilidade para terceiros em `dialect.KNOWN_EVENTS`; refinamento de [ADR-0009](docs/adr/0009-lock-the-bootstrap-root.md) em `scripts/harness/cli.py` isola snapshots por repositório e limpa journals expirados de outras sessões preservando recusa *fail-closed*; higiene `pytest` (`tmp_path_retention_policy = "failed"`, marcador `integration`, fixture compartilhada de sessão para exportação e execução in-process de casos repetitivos).
 
 ## O que mudou na v0.19.2
 

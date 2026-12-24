@@ -38,7 +38,19 @@ CONFIG_FILE = "harness.toml"
 DETERMINISM_KEYS = frozenset({"include", "exempt_paths"})
 DEFAULT_TARGET = "tests"
 ALLOW_MARKER = "determinism: allow"
-EXCLUDED_DIRS = frozenset({".git", ".venv", "venv", "node_modules", "__pycache__"})
+EXCLUDED_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "node_modules",
+        "__pycache__",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+    }
+)
+_WILDCARD_CHARS = frozenset("*?[")
 
 CLOCK_CALLS = frozenset(
     {
@@ -278,6 +290,38 @@ def _is_included(rel: str, include: Sequence[str]) -> bool:
     return any(_matches_pattern(rel, pattern) for pattern in include)
 
 
+def _static_roots(repo: Path, include: Sequence[str]) -> list[Path] | None:
+    """Return deduplicated existing roots for static include prefixes, or None to walk `repo`."""
+    repo_resolved = repo.resolve()
+    candidates: list[Path] = []
+    for pattern in include:
+        norm = pattern.replace("\\", "/").strip("/")
+        if not norm:
+            return None
+        static_parts: list[str] = []
+        for segment in norm.split("/"):
+            if not segment or any(ch in _WILDCARD_CHARS for ch in segment):
+                break
+            static_parts.append(segment)
+        if not static_parts:
+            return None
+        candidate = repo.joinpath(*static_parts)
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            return None
+        if not resolved.is_relative_to(repo_resolved):
+            return None
+        if candidate.exists():
+            candidates.append(resolved)
+    deduped: list[Path] = []
+    for resolved in sorted(set(candidates), key=lambda p: (len(p.parts), p.as_posix())):
+        if any(resolved == kept or resolved.is_relative_to(kept) for kept in deduped):
+            continue
+        deduped.append(resolved)
+    return deduped
+
+
 def _scan_files(files: Sequence[tuple[Path, str]]) -> list[Violation]:
     violations: list[Violation] = []
     for path, rel in files:
@@ -353,10 +397,13 @@ def main(argv: Sequence[str] | None = None, root: Path | None = None) -> int:
                 if not _is_exempt(rel, combined_exempt):
                     files.append((path, rel))
     elif include:
-        for path in iter_python_files(repo):
-            rel = _relative(path, repo)
-            if _is_included(rel, include) and not _is_exempt(rel, combined_exempt):
-                files.append((path, rel))
+        roots = _static_roots(repo, include)
+        scan_roots = [repo] if roots is None else roots
+        for scan_root in scan_roots:
+            for path in iter_python_files(scan_root):
+                rel = _relative(path, repo)
+                if _is_included(rel, include) and not _is_exempt(rel, combined_exempt):
+                    files.append((path, rel))
         if not files:
             print("TEST DETERMINISM PASSED: 0 file(s) matched [determinism] include.")
             return 0

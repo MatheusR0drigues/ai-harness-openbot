@@ -19,6 +19,7 @@ Exit code: 0 when valid, 1 otherwise.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -28,6 +29,7 @@ import tomllib
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
@@ -616,14 +618,23 @@ def check_hooks(root: Path) -> list[str]:
     return errors
 
 
-def check_packs(root: Path) -> list[str]:
+def check_packs(root: Path, *, _packs_tree: _TreeSnapshot | None = None) -> list[str]:
     """Each installed `<packs_rel>/<name>/pack.toml` loads with the config schema."""
     layout = config.detect_layout(root)
     packs_dir = root / layout.packs_rel
     if not packs_dir.is_dir():
         return []
+    manifests = (
+        sorted(
+            p
+            for p in _packs_tree.files
+            if p.name == config.PACK_FILE and p.parent.parent == packs_dir
+        )
+        if _packs_tree is not None
+        else sorted(packs_dir.glob(f"*/{config.PACK_FILE}"))
+    )
     errors: list[str] = []
-    for manifest in sorted(packs_dir.glob(f"*/{config.PACK_FILE}")):
+    for manifest in manifests:
         try:
             config.load_pack(root, manifest.parent.name, layout=layout)
         except config.ConfigError as exc:
@@ -661,7 +672,12 @@ def _find_skill_cycle(graph: dict[str, tuple[str, ...]]) -> list[str] | None:
     return None
 
 
-def check_catalog(root: Path) -> list[str]:
+def check_catalog(
+    root: Path,
+    *,
+    _plugin_tree: _TreeSnapshot | None = None,
+    _packs_tree: _TreeSnapshot | None = None,
+) -> list[str]:
     """Validate `<catalog_rel>` referential integrity, core skills, and cycles."""
     layout = config.detect_layout(root)
     catalog_rel = layout.catalog_rel.as_posix()
@@ -717,7 +733,11 @@ def check_catalog(root: Path) -> list[str]:
 
     if has_plugin:
         plugin_skills_dir = root / PLUGIN / "skills"
-        folder_names = {p.name for p in _folders(plugin_skills_dir)}
+        folder_names = (
+            {d.name for d in _plugin_tree.dirs if d.parent == plugin_skills_dir}
+            if _plugin_tree is not None
+            else {p.name for p in _folders(plugin_skills_dir)}
+        )
         for name in sorted(folder_names - set(catalog.skills)):
             errors.append(f"{PLUGIN}/skills/{name}: orphan skill folder missing from {catalog_rel}")
         for slug in sorted(catalog.skills):
@@ -728,7 +748,16 @@ def check_catalog(root: Path) -> list[str]:
 
     packs_dir = root / layout.packs_rel
     if packs_dir.is_dir():
-        for pack_manifest in sorted(packs_dir.glob(f"*/{config.PACK_FILE}")):
+        pack_manifests = (
+            sorted(
+                p
+                for p in _packs_tree.files
+                if p.name == config.PACK_FILE and p.parent.parent == packs_dir
+            )
+            if _packs_tree is not None
+            else sorted(packs_dir.glob(f"*/{config.PACK_FILE}"))
+        )
+        for pack_manifest in pack_manifests:
             try:
                 raw_table = cast(dict[str, object], tomllib.loads(read(pack_manifest)))
             except (OSError, tomllib.TOMLDecodeError):
@@ -777,14 +806,67 @@ def _check_plugin_manifest(plugin: Path, root: Path) -> list[str]:
     return errors
 
 
-def _check_plugin_forbidden(plugin: Path, root: Path) -> list[str]:
+@dataclass(frozen=True, slots=True)
+class _TreeSnapshot:
+    """Single-pass filesystem snapshot of a subtree (`os.walk` without pruning)."""
+
+    root: Path
+    dirs: tuple[Path, ...]
+    files: tuple[Path, ...]
+    walk_entries: tuple[tuple[Path, tuple[str, ...], tuple[str, ...]], ...]
+
+
+def _collect_tree(base: Path) -> _TreeSnapshot:
+    dirs: list[Path] = []
+    files: list[Path] = []
+    walk_entries: list[tuple[Path, tuple[str, ...], tuple[str, ...]]] = []
+    for dirpath, dirnames, filenames in os.walk(base):
+        cur = Path(dirpath)
+        sorted_dirs = tuple(sorted(dirnames))
+        sorted_files = tuple(sorted(filenames))
+        walk_entries.append((cur, sorted_dirs, sorted_files))
+        for name in sorted_dirs:
+            dirs.append(cur / name)
+        for name in sorted_files:
+            files.append(cur / name)
+    return _TreeSnapshot(
+        root=base,
+        dirs=tuple(dirs),
+        files=tuple(files),
+        walk_entries=tuple(walk_entries),
+    )
+
+
+def _check_plugin_forbidden(
+    plugin: Path, root: Path, *, plugin_tree: _TreeSnapshot | None = None
+) -> list[str]:
     errors = [
         f"{PLUGIN}/{name}: forbidden in the global plugin"
         for name in PLUGIN_ROOT_FORBIDDEN
         if (plugin / name).exists()
     ]
-    for dirpath, dirnames, filenames in os.walk(plugin):
-        base = Path(dirpath)
+    if plugin_tree is None:
+        for dirpath, dirnames, filenames in os.walk(plugin):
+            base = Path(dirpath)
+            for name in sorted([*dirnames, *filenames]):
+                where = rel(base / name, root)
+                if name in OTHER_IDE_DIRS:
+                    errors.append(f"{where}: other-IDE content is out of scope for the plugin")
+                elif name in PLUGIN_ANYWHERE_FORBIDDEN:
+                    errors.append(
+                        f"{where}: MCP servers are configured manually by the user, never shipped "
+                        "by the plugin"
+                    )
+            dirnames[:] = [d for d in dirnames if d not in OTHER_IDE_DIRS]
+        return errors
+
+    for base, dirnames, filenames in plugin_tree.walk_entries:
+        try:
+            rel_parts = base.relative_to(plugin).parts
+        except ValueError:
+            continue
+        if any(part in OTHER_IDE_DIRS for part in rel_parts):
+            continue
         for name in sorted([*dirnames, *filenames]):
             where = rel(base / name, root)
             if name in OTHER_IDE_DIRS:
@@ -794,11 +876,12 @@ def _check_plugin_forbidden(plugin: Path, root: Path) -> list[str]:
                     f"{where}: MCP servers are configured manually by the user, never shipped "
                     "by the plugin"
                 )
-        dirnames[:] = [d for d in dirnames if d not in OTHER_IDE_DIRS]
     return errors
 
 
-def _check_plugin_rules(plugin: Path, root: Path) -> list[str]:
+def _check_plugin_rules(
+    plugin: Path, root: Path, *, plugin_tree: _TreeSnapshot | None = None
+) -> list[str]:
     rules = plugin / "rules"
     agents = rules / "AGENTS.md"
     errors: list[str] = []
@@ -812,7 +895,12 @@ def _check_plugin_rules(plugin: Path, root: Path) -> list[str]:
         line_count = len(text.splitlines())
         if line_count > AGENTS_MAX_LINES:
             errors.append(f"{where}: {line_count} lines; the limit is {AGENTS_MAX_LINES}")
-    for path in sorted(rules.glob("*.md")):
+    rule_files = (
+        sorted(p for p in plugin_tree.files if p.parent == rules and p.suffix == ".md")
+        if plugin_tree is not None
+        else sorted(rules.glob("*.md"))
+    )
+    for path in rule_files:
         if path.name != "AGENTS.md":
             errors += check_rule_file(path, root)
     return errors
@@ -835,11 +923,18 @@ def _relative_refs(text: str) -> set[str]:
     return refs
 
 
-def _check_plugin_skills(plugin: Path, root: Path) -> list[str]:
+def _check_plugin_skills(
+    plugin: Path, root: Path, *, plugin_tree: _TreeSnapshot | None = None
+) -> list[str]:
     skills = plugin / "skills"
     errors: list[str] = []
     resolved_plugin = plugin.resolve()
-    for folder in _folders(skills):
+    skill_folders = (
+        sorted(d for d in plugin_tree.dirs if d.parent == skills)
+        if plugin_tree is not None
+        else _folders(skills)
+    )
+    for folder in skill_folders:
         errors += check_skill_folder(folder, root)
         skill = folder / "SKILL.md"
         if not skill.is_file():
@@ -854,9 +949,14 @@ def _check_plugin_skills(plugin: Path, root: Path) -> list[str]:
             elif not target.exists():
                 errors.append(f"{rel(skill, root)}: `{ref}` does not exist")
     if skills.is_dir():
+        py_files = (
+            sorted(p for p in plugin_tree.files if p.suffix == ".py" and p.is_relative_to(skills))
+            if plugin_tree is not None
+            else sorted(skills.rglob("*.py"))
+        )
         errors.extend(
             f"{rel(path, root)}: scripts live once in plugin/scripts/, never inside a skill"
-            for path in sorted(skills.rglob("*.py"))
+            for path in py_files
         )
     return errors
 
@@ -974,24 +1074,31 @@ def _check_plugin_scripts(plugin: Path, root: Path) -> list[str]:
     return errors
 
 
-def check_plugin(root: Path) -> list[str]:
+def check_plugin(root: Path, *, _plugin_tree: _TreeSnapshot | None = None) -> list[str]:
     plugin = root / PLUGIN
     if not (plugin / "plugin.json").is_file():
         return []
     return [
         *_check_plugin_manifest(plugin, root),
-        *_check_plugin_forbidden(plugin, root),
-        *_check_plugin_rules(plugin, root),
-        *_check_plugin_skills(plugin, root),
+        *_check_plugin_forbidden(plugin, root, plugin_tree=_plugin_tree),
+        *_check_plugin_rules(plugin, root, plugin_tree=_plugin_tree),
+        *_check_plugin_skills(plugin, root, plugin_tree=_plugin_tree),
         *_check_plugin_agents(plugin, root),
         *_check_plugin_scripts(plugin, root),
     ]
 
 
-def leak_files(root: Path) -> list[Path]:
+def leak_files(
+    root: Path,
+    *,
+    _plugin_tree: _TreeSnapshot | None = None,
+    _packs_tree: _TreeSnapshot | None = None,
+) -> list[Path]:
     plugin = root / PLUGIN
     found: list[Path] = []
-    if plugin.is_dir():
+    if _plugin_tree is not None:
+        found += sorted(p for p in _plugin_tree.files if p.suffix in (".md", ".json"))
+    elif plugin.is_dir():
         found += sorted(
             p for p in plugin.rglob("*") if p.suffix in (".md", ".json") and p.is_file()
         )
@@ -999,11 +1106,14 @@ def leak_files(root: Path) -> list[Path]:
     if templates.is_dir():
         found += sorted(p for p in templates.iterdir() if p.is_file())
     packs = root / "harness" / "packs"
-    if packs.is_dir():
+    if _packs_tree is not None:
+        found += sorted(p for p in _packs_tree.files if p.suffix in (".md", ".toml"))
+    elif packs.is_dir():
         found += sorted(p for p in packs.rglob("*") if p.suffix in (".md", ".toml") and p.is_file())
     return found
 
 
+@functools.lru_cache(maxsize=4096)
 def _sha256_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -1017,9 +1127,14 @@ def find_line_leaks(line: str) -> list[str]:
     return sorted(found)
 
 
-def check_leaks(root: Path) -> list[str]:
+def check_leaks(
+    root: Path,
+    *,
+    _plugin_tree: _TreeSnapshot | None = None,
+    _packs_tree: _TreeSnapshot | None = None,
+) -> list[str]:
     errors: list[str] = []
-    for path in leak_files(root):
+    for path in leak_files(root, _plugin_tree=_plugin_tree, _packs_tree=_packs_tree):
         for number, line in enumerate(read(path).splitlines(), start=1):
             terms = find_line_leaks(line)
             if terms:
@@ -1150,7 +1265,25 @@ CHECKS: tuple[Callable[[Path], list[str]], ...] = (
 
 
 def check_all(root: Path) -> list[str]:
-    return [error for check in CHECKS for error in check(root)]
+    layout = config.detect_layout(root)
+    plugin_dir = root / PLUGIN
+    packs_dir = root / layout.packs_rel
+    plugin_tree = _collect_tree(plugin_dir) if plugin_dir.is_dir() else None
+    packs_tree = _collect_tree(packs_dir) if packs_dir.is_dir() else None
+    errors: list[str] = []
+    for check in CHECKS:
+        if check is check_packs:
+            errors.extend(check_packs(root, _packs_tree=packs_tree))
+        elif check is check_catalog:
+            errors.extend(check_catalog(root, _plugin_tree=plugin_tree, _packs_tree=packs_tree))
+        elif check is check_plugin:
+            errors.extend(check_plugin(root, _plugin_tree=plugin_tree))
+        elif check is check_leaks:
+            leak_packs_tree = packs_tree if packs_dir == root / "harness" / "packs" else None
+            errors.extend(check_leaks(root, _plugin_tree=plugin_tree, _packs_tree=leak_packs_tree))
+        else:
+            errors.extend(check(root))
+    return errors
 
 
 def main(argv: Sequence[str] | None = None, root: Path = REPO_ROOT) -> int:

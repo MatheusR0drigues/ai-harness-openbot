@@ -28,21 +28,26 @@ stays above MAX_CONTINUATIONS so later failing Stops end the session instead of 
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
+import os
 import re
+import stat
 
 # Bandit B404: fixed git argv list only, never a shell.
 import subprocess  # nosec B404
 import sys
 import tempfile
-from collections.abc import Callable, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import cast
 
 import cli
 import config
-import guards
 import payload
 from config import ConfigError
 from payload import Event, PayloadError
@@ -50,6 +55,8 @@ from payload import Event, PayloadError
 REPO_ROOT = config.REPO_ROOT
 STATE_DIR = Path(tempfile.gettempdir()) / "ai-harness"
 MAX_CONTINUATIONS = 2
+LOCK_WAIT_TIMEOUT = 60.0
+LOCK_STALE_TTL = 300.0
 
 TERMINAL_REASONS = frozenset(
     {
@@ -70,8 +77,21 @@ Guard = Callable[[Event], "str | None"]
 VerifyFn = Callable[[], tuple[bool, str]]
 NoticeFn = Callable[[], "str | None"]
 HasChangesFn = Callable[[], bool]
-GUARDS: tuple[Guard, ...] = guards.ALL
-CONFIRM_GUARDS: tuple[Guard, ...] = guards.CONFIRM
+
+
+def _guards() -> ModuleType:
+    import guards
+
+    return guards
+
+
+def __getattr__(name: str) -> object:
+    if name == "GUARDS":
+        return _guards().ALL
+    if name == "CONFIRM_GUARDS":
+        return _guards().CONFIRM
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 UNREADABLE_HINT = (
     "The harness blocks tool calls it cannot inspect. If this keeps happening, the agent's hook "
@@ -99,8 +119,11 @@ def ask(reason: str) -> Response:
 def handle_pre(
     event: Event,
     active_guards: Sequence[Guard],
-    confirm_guards: Sequence[Guard] = CONFIRM_GUARDS,
+    confirm_guards: Sequence[Guard] | None = None,
 ) -> Response:
+    effective_confirm = (
+        cast(Sequence[Guard], _guards().CONFIRM) if confirm_guards is None else confirm_guards
+    )
     for guard in active_guards:
         name = getattr(guard, "__name__", "guard")
         try:
@@ -109,7 +132,7 @@ def handle_pre(
             return block(f"BLOCKED by harness: guard `{name}` failed ({exc}).")
         if reason:
             return block(f"BLOCKED by harness ({name}): {reason}")
-    for guard in confirm_guards:
+    for guard in effective_confirm:
         name = getattr(guard, "__name__", "guard")
         try:
             reason = guard(event)
@@ -168,6 +191,11 @@ def resolve_stop_root(cwd: str, repo_root: Path = REPO_ROOT) -> Path:
     cwd_path = Path(cwd)
     if not cwd_path.is_dir():
         return repo_root
+    try:
+        if cwd_path.resolve() == repo_root.resolve():
+            return repo_root
+    except OSError:
+        return repo_root
     toplevel = _git_path(cwd_path, "--show-toplevel")
     if toplevel is None:
         return repo_root
@@ -178,7 +206,161 @@ def resolve_stop_root(cwd: str, repo_root: Path = REPO_ROOT) -> Path:
     return toplevel
 
 
-def fast_verify(root: Path | None = None) -> tuple[bool, str]:
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        win_dll_cls = getattr(ctypes, "WinDLL", None)
+        get_last_error = getattr(ctypes, "get_last_error", None)
+        if win_dll_cls is None or get_last_error is None:
+            return True
+        kernel32 = win_dll_cls("kernel32", use_last_error=True)
+        open_process = kernel32.OpenProcess
+        open_process.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        open_process.restype = ctypes.c_void_p
+        get_exit_code = kernel32.GetExitCodeProcess
+        get_exit_code.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        get_exit_code.restype = ctypes.c_int
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = [ctypes.c_void_p]
+        close_handle.restype = ctypes.c_int
+
+        process_query_limited = 0x1000
+        still_active = 259
+        error_access_denied = 5
+        handle = open_process(process_query_limited, 0, pid)
+        if not handle:
+            return bool(get_last_error() == error_access_denied)
+        try:
+            exit_code = ctypes.c_uint32()
+            if not get_exit_code(handle, ctypes.byref(exit_code)):
+                return True
+            return exit_code.value == still_active
+        finally:
+            close_handle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _verify_lock_path(target: Path, state_dir: Path) -> Path:
+    try:
+        resolved = str(target.resolve())
+    except OSError:
+        resolved = str(target)
+    repo_sha16 = hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:16]
+    return state_dir / f"verify-{repo_sha16}.lock"
+
+
+def _lock_is_stale(
+    lock_path: Path,
+    *,
+    st: os.stat_result | None,
+    now: float,
+    stale_ttl_s: float,
+    pid_alive_fn: Callable[[int], bool],
+) -> bool:
+    if st is not None and stat.S_ISLNK(st.st_mode):
+        return now - st.st_mtime > stale_ttl_s
+    try:
+        raw = lock_path.read_text(encoding="utf-8")
+        data: object = json.loads(raw)
+    except (OSError, ValueError):
+        return st is not None and (now - st.st_mtime > stale_ttl_s)
+    if not isinstance(data, dict):
+        return st is not None and (now - st.st_mtime > stale_ttl_s)
+    parsed = cast(dict[str, object], data)
+    created = parsed.get("created")
+    pid = parsed.get("pid")
+    if (
+        not isinstance(created, (int, float))
+        or isinstance(created, bool)
+        or not isinstance(pid, int)
+        or isinstance(pid, bool)
+    ):
+        return st is not None and (now - st.st_mtime > stale_ttl_s)
+    if now - float(created) > stale_ttl_s:
+        return True
+    return not pid_alive_fn(pid)
+
+
+def _acquire_verify_lock(
+    lock_path: Path,
+    *,
+    timeout_s: float = LOCK_WAIT_TIMEOUT,
+    stale_ttl_s: float = LOCK_STALE_TTL,
+    now_fn: Callable[[], float] = time.time,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    pid_alive_fn: Callable[[int], bool] = _pid_is_alive,
+) -> bool:
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    start = now_fn()
+    backoff = 0.1
+    while True:
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            now = now_fn()
+            try:
+                st = lock_path.lstat()
+            except FileNotFoundError:
+                if now - start >= timeout_s:
+                    return False
+                continue
+            except OSError:
+                st = None
+            if _lock_is_stale(
+                lock_path,
+                st=st,
+                now=now,
+                stale_ttl_s=stale_ttl_s,
+                pid_alive_fn=pid_alive_fn,
+            ):
+                with contextlib.suppress(OSError):
+                    lock_path.unlink(missing_ok=True)
+                if now_fn() - start >= timeout_s:
+                    return False
+                continue
+            elapsed = now - start
+            if elapsed >= timeout_s:
+                return False
+            delay = min(backoff, timeout_s - elapsed)
+            if delay > 0:
+                sleep_fn(delay)
+            backoff = min(backoff * 2.0, 1.0)
+            if now_fn() - start >= timeout_s:
+                return False
+        else:
+            payload_bytes = json.dumps({"created": now_fn(), "pid": os.getpid()}).encode("utf-8")
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(payload_bytes)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    lock_path.unlink(missing_ok=True)
+                raise
+            return True
+
+
+def fast_verify(
+    root: Path | None = None,
+    *,
+    state_dir: Path = STATE_DIR,
+    max_workers: int | None = None,
+    timeout_s: float = LOCK_WAIT_TIMEOUT,
+    stale_ttl_s: float = LOCK_STALE_TTL,
+    now_fn: Callable[[], float] = time.time,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    pid_alive_fn: Callable[[int], bool] = _pid_is_alive,
+) -> tuple[bool, str]:
     target = REPO_ROOT if root is None else root
     same_root = target.resolve() == REPO_ROOT.resolve()
     config_path = None if same_root else config.resolve_config_path(target)
@@ -189,19 +371,56 @@ def fast_verify(root: Path | None = None) -> tuple[bool, str]:
     import verify
 
     selected = verify.select_gates(cfg.gates, fast=True)
-    if same_root:
-        return verify.run_gates(selected, verify.subprocess_runner)
+    effective_workers = min(2, os.cpu_count() or 1) if max_workers is None else max_workers
+    lock_path = _verify_lock_path(target, state_dir)
+    if not _acquire_verify_lock(
+        lock_path,
+        timeout_s=timeout_s,
+        stale_ttl_s=stale_ttl_s,
+        now_fn=now_fn,
+        sleep_fn=sleep_fn,
+        pid_alive_fn=pid_alive_fn,
+    ):
+        return (
+            False,
+            "HARNESS VERIFY LOCK TIMEOUT: another verify --fast is still running for this worktree",
+        )
+    try:
+        if same_root:
+            return verify.run_gates(
+                selected, verify.subprocess_runner, max_workers=effective_workers
+            )
 
-    def _worktree_runner(command: Sequence[str], timeout: int) -> verify.RunResult:
-        return verify.subprocess_runner(command, timeout, cwd=target)
+        def _worktree_runner(
+            command: Sequence[str],
+            timeout: int,
+            *,
+            extra_env: Mapping[str, str] | None = None,
+        ) -> verify.RunResult:
+            if extra_env is not None:
+                return verify.subprocess_runner(command, timeout, cwd=target, extra_env=extra_env)
+            return verify.subprocess_runner(command, timeout, cwd=target)
 
-    return verify.run_gates(
-        selected,
-        _worktree_runner,
-        root=target,
-        harness_root=REPO_ROOT,
-        config_path=config_path,
-    )
+        return verify.run_gates(
+            selected,
+            _worktree_runner,
+            root=target,
+            harness_root=REPO_ROOT,
+            config_path=config_path,
+            max_workers=effective_workers,
+        )
+    finally:
+        _release_verify_lock(lock_path, os.getpid())
+
+
+def _release_verify_lock(lock_path: Path, owner_pid: int) -> None:
+    try:
+        data: object = json.loads(lock_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if isinstance(data, dict) and cast(dict[str, object], data).get("pid") == owner_pid:
+        with contextlib.suppress(OSError):
+            lock_path.unlink(missing_ok=True)
 
 
 _DEFAULT_FAST_VERIFY = fast_verify
@@ -299,7 +518,7 @@ def _is_denied(resp: Response) -> bool:
 
 
 def _is_read_only_git(args: tuple[str, ...]) -> bool:
-    sub, rest, _ = guards._git_command(args)  # pyright: ignore[reportPrivateUsage]
+    sub, rest, _ = _guards()._git_command(args)  # pyright: ignore[reportPrivateUsage]
     if sub not in _READ_ONLY_GIT_SUBCOMMANDS:
         return False
     if sub in ("diff", "log", "show") and any(
@@ -416,17 +635,18 @@ def _is_read_only_command(verb: str, args: tuple[str, ...]) -> bool:
 
 def _shell_can_mutate(command: str) -> bool:
     """Return True unless every parsed segment is strictly read-only without redirections."""
-    segments = guards._parse_commands(command)  # pyright: ignore[reportPrivateUsage]
+    guards_mod = _guards()
+    segments = guards_mod._parse_commands(command)  # pyright: ignore[reportPrivateUsage]
     if not segments:
         return True
     for seg in segments:
         if seg.redirections:
             return True
-        verb, args = guards._command_verb(seg.tokens)  # pyright: ignore[reportPrivateUsage]
+        verb, args = guards_mod._command_verb(seg.tokens)  # pyright: ignore[reportPrivateUsage]
         if not verb:
             return True
         if verb in _PASSTHROUGH_WRAPPERS and (
-            guards._unwrap_wrapper(seg) is not None  # pyright: ignore[reportPrivateUsage]
+            guards_mod._unwrap_wrapper(seg) is not None  # pyright: ignore[reportPrivateUsage]
         ):
             if verb == "time" and any(
                 t == "-o" or t == "--output" or t.startswith(("-o", "--output=")) for t in args
@@ -585,7 +805,10 @@ def _controls_notice(cfg: config.HarnessConfig) -> str | None:
             f"(check_controls.py failed to import: {type(exc).__name__}: {exc})."
         )
     try:
-        problems = check_controls.check(cfg, [g.__name__ for g in (*guards.ALL, *guards.CONFIRM)])
+        guards_mod = _guards()
+        problems = check_controls.check(
+            cfg, [g.__name__ for g in (*guards_mod.ALL, *guards_mod.CONFIRM)]
+        )
     except Exception as exc:
         return f"Harness: the controls baseline check failed ({type(exc).__name__}: {exc})."
     if not problems:
@@ -708,9 +931,9 @@ def run(
     agent: str,
     event_name: str,
     raw: str,
-    guards_seq: Sequence[Guard] = GUARDS,
+    guards_seq: Sequence[Guard] | None = None,
     *,
-    confirm_guards_seq: Sequence[Guard] = CONFIRM_GUARDS,
+    confirm_guards_seq: Sequence[Guard] | None = None,
     verify_fn: VerifyFn = fast_verify,
     state_dir: Path = STATE_DIR,
     notice_fn: NoticeFn = default_config_notice,
@@ -740,7 +963,14 @@ def run(
             )
         return handle_post(event)
     if event.event == "pre":
-        resp = handle_pre(event, guards_seq, confirm_guards_seq)
+        guards_mod = _guards()
+        active_guards = cast(Sequence[Guard], guards_mod.ALL) if guards_seq is None else guards_seq
+        effective_confirm = (
+            cast(Sequence[Guard], guards_mod.CONFIRM)
+            if confirm_guards_seq is None
+            else confirm_guards_seq
+        )
+        resp = handle_pre(event, active_guards, effective_confirm)
         if event.session_id and not _is_denied(resp) and _event_can_mutate(event):
             _touch_flag(_flag_file(state_dir, "mutated", event.session_id))
         return resp
@@ -752,20 +982,26 @@ def run(
             def effective_has_changes() -> bool:
                 return default_has_changes(changes_root)
 
+        resolved_stop_root: list[Path] = []
+
+        def _get_stop_root() -> Path:
+            if not resolved_stop_root:
+                resolved_stop_root.append(resolve_stop_root(event.cwd, REPO_ROOT))
+            return resolved_stop_root[0]
+
         effective_verify = verify_fn
         effective_tamper = tamper_fn
-        if verify_fn is _DEFAULT_FAST_VERIFY or tamper_fn is _DEFAULT_TAMPER_NOTICE:
-            stop_root = resolve_stop_root(event.cwd, REPO_ROOT)
-            if stop_root.resolve() != REPO_ROOT.resolve():
-                if verify_fn is _DEFAULT_FAST_VERIFY:
+        if verify_fn is _DEFAULT_FAST_VERIFY:
 
-                    def effective_verify() -> tuple[bool, str]:
-                        return fast_verify(stop_root)
+            def effective_verify() -> tuple[bool, str]:
+                if fast_verify is _DEFAULT_FAST_VERIFY:
+                    return fast_verify(_get_stop_root(), state_dir=state_dir)
+                return fast_verify(_get_stop_root())
 
-                if tamper_fn is _DEFAULT_TAMPER_NOTICE:
+        if tamper_fn is _DEFAULT_TAMPER_NOTICE:
 
-                    def effective_tamper() -> str | None:
-                        return default_tamper_notice(stop_root)
+            def effective_tamper() -> str | None:
+                return default_tamper_notice(_get_stop_root())
 
         session_mutated = True
         if event.session_id:

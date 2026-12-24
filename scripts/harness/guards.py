@@ -1287,14 +1287,85 @@ _SecretSettings = tuple[
     tuple[str, ...],
     tuple[re.Pattern[str], ...],
 ]
+_EMPTY_SECRET_SETTINGS: _SecretSettings = ((), (), (), ())
+_SecretConfigSignature = tuple[tuple[Path, int, int], ...]
+_SECRET_SETTINGS_WATCHED: dict[Path, tuple[Path, ...]] = {}
+_SECRET_SETTINGS_CACHE: dict[tuple[Path, _SecretConfigSignature], _SecretSettings] = {}
+
+
+def _stat_signature(paths: Sequence[Path]) -> _SecretConfigSignature:
+    entries: list[tuple[Path, int, int]] = []
+    for path in paths:
+        try:
+            st = path.stat()
+        except OSError:
+            entries.append((path, -1, -1))
+        else:
+            entries.append((path, st.st_mtime_ns, st.st_size))
+    return tuple(entries)
+
+
+def _secret_watched_paths(
+    target: Path, resolved_target: Path, packs: Sequence[str]
+) -> tuple[Path, ...]:
+    is_dotdir_cfg = target.parent.name == ".harness" and target.name == "config.toml"
+    config_root = target.parent.parent if is_dotdir_cfg else target.parent
+    local_layout = config.DOTDIR_LAYOUT if is_dotdir_cfg else config.detect_layout(config_root)
+    core_path = config_root / local_layout.core_rel
+    try:
+        resolved_core = core_path.resolve()
+    except OSError:
+        resolved_core = core_path
+    pack_paths: list[Path] = []
+    for name in packs:
+        pack_path = config_root / local_layout.packs_rel / name / config.PACK_FILE
+        try:
+            pack_paths.append(pack_path.resolve())
+        except OSError:
+            pack_paths.append(pack_path)
+    return (resolved_core, resolved_target, *pack_paths)
+
+
+def _evict_secret_cache(resolved_target: Path) -> None:
+    _SECRET_SETTINGS_WATCHED.pop(resolved_target, None)
+    for key in [k for k in _SECRET_SETTINGS_CACHE if k[0] == resolved_target]:
+        del _SECRET_SETTINGS_CACHE[key]
 
 
 def _safe_secret_settings(config_path: Path | None) -> _SecretSettings:
     """Project secret settings; an invalid harness.toml falls back to the builtin patterns."""
+    target = config.resolve_config_path(REPO_ROOT, config_path)
+    if not target.is_file():
+        return _EMPTY_SECRET_SETTINGS
     try:
-        return check_secrets.load_settings(config_path)
-    except config.ConfigError:
-        return (), (), (), ()
+        resolved_target = target.resolve()
+    except OSError:
+        return _EMPTY_SECRET_SETTINGS
+
+    watched = _SECRET_SETTINGS_WATCHED.get(resolved_target)
+    if watched is not None:
+        cached = _SECRET_SETTINGS_CACHE.get((resolved_target, _stat_signature(watched)))
+        if cached is not None:
+            return cached
+
+    try:
+        cfg = config.load(target)
+    except (config.ConfigError, OSError):
+        _evict_secret_cache(resolved_target)
+        return _EMPTY_SECRET_SETTINGS
+
+    settings: _SecretSettings = (
+        cfg.exempt_paths,
+        cfg.extra_patterns,
+        cfg.safe_values,
+        cfg.safe_value_patterns,
+    )
+    new_watched = _secret_watched_paths(target, resolved_target, cfg.packs)
+    sig = _stat_signature(new_watched)
+    _evict_secret_cache(resolved_target)
+    _SECRET_SETTINGS_WATCHED[resolved_target] = new_watched
+    _SECRET_SETTINGS_CACHE[(resolved_target, sig)] = settings
+    return settings
 
 
 _INTERNAL_CONVERSATION_TOOLS = frozenset({"send_message", "post_message", "exit_plan_mode"})

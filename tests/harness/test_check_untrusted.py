@@ -8,6 +8,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import check_secrets
 import check_untrusted
 import pytest
 
@@ -187,3 +188,43 @@ def test_text_file_invisible_characters_reported(
 
 def test_repository_is_clean_under_the_real_configuration() -> None:
     assert check_untrusted.main([]) == 0
+
+
+def test_untrusted_uses_inventory_and_ignores_on_explicit_args(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    git(tmp_path, "init", "-q")
+    (tmp_path / ".gitignore").write_text("ignored.md\n", encoding="utf-8")
+    (tmp_path / "a.md").write_text("plain text\n", encoding="utf-8")
+    (tmp_path / "b.md").write_text(f"{OVERRIDE_EN}\n", encoding="utf-8")
+    (tmp_path / "ignored.md").write_text(f"{BIDI_OVERRIDE}\n", encoding="utf-8")
+    git(tmp_path, "add", ".gitignore", "a.md", "b.md")
+
+    direct_code = check_untrusted.main([], root=tmp_path, config_path=tmp_path / "missing.toml")
+    direct_out = capsys.readouterr().out
+    assert direct_code == 1
+    assert "b.md:1: [instruction-override]" in direct_out
+
+    inv_path = check_secrets.write_inventory_file(tmp_path)
+    assert inv_path is not None
+    try:
+        monkeypatch.setenv(check_secrets.INVENTORY_ENV, str(inv_path))
+
+        def forbid_git(*args: object, **kwargs: object) -> object:
+            raise AssertionError("git ls-files must not run when inventory is valid")
+
+        monkeypatch.setattr(check_secrets.subprocess, "run", forbid_git)
+
+        inv_code = check_untrusted.main([], root=tmp_path, config_path=tmp_path / "missing.toml")
+        inv_out = capsys.readouterr().out
+        assert inv_code == direct_code
+        assert inv_out == direct_out
+
+        explicit_code = check_untrusted.main(
+            [str(tmp_path / "ignored.md")], root=tmp_path, config_path=tmp_path / "missing.toml"
+        )
+        explicit_out = capsys.readouterr().out
+        assert explicit_code == 1
+        assert "ignored.md:1: [invisible-characters]" in explicit_out
+    finally:
+        inv_path.unlink(missing_ok=True)

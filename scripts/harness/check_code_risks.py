@@ -25,6 +25,7 @@ Exit code: 0 when clean or unconfigured, 1 when findings exist or the config is 
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from collections.abc import Iterable, Sequence
@@ -212,6 +213,43 @@ def scan_text(text: str, path: str, rules: Sequence[CodeRule]) -> list[Finding]:
     return findings
 
 
+def _static_include_prefixes(include: Sequence[str]) -> tuple[str, ...] | None:
+    """Extract static path prefixes from `[code_risks] include` globs.
+
+    Returns None when `include` is empty or any entry starts with a wildcard (`*`, `?`, `[`)
+    or could match sibling prefixes via `startswith`, forcing full repository expansion.
+    """
+    if not include:
+        return None
+    raw_prefixes: list[str] = []
+    for pattern in include:
+        norm = pattern.replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        norm = norm.lstrip("/")
+        static_parts: list[str] = []
+        for part in norm.split("/"):
+            if part == "..":
+                return None
+            if not part or any(ch in part for ch in "*?["):
+                break
+            static_parts.append(part)
+        if not static_parts:
+            return None
+        prefix = "/".join(static_parts)
+        if prefix == ".":
+            return None
+        if not norm.endswith("/") and not any(ch in norm for ch in "*?["):
+            return None
+        raw_prefixes.append(prefix)
+    by_depth = sorted(set(raw_prefixes), key=lambda item: (item.count("/"), item))
+    minimal: set[str] = set()
+    for prefix in by_depth:
+        if not any(prefix == existing or prefix.startswith(f"{existing}/") for existing in minimal):
+            minimal.add(prefix)
+    return tuple(dict.fromkeys(p for p in raw_prefixes if p in minimal))
+
+
 def scan_files(
     files: Iterable[Path],
     root: Path,
@@ -221,12 +259,14 @@ def scan_files(
     findings: list[Finding] = []
     for path in files:
         rel = check_secrets.relative(path, root)
-        if not path.is_file() or check_secrets.is_excluded(rel, path.name, exempt):
+        if check_secrets.is_excluded(rel, path.name, exempt):
             continue
         if not check_untrusted.is_included(rel, include):
             continue
         rules = rules_for(rel)
-        text = check_secrets.read_text_file(path) if rules else None
+        if not rules or not path.is_file():
+            continue
+        text = check_secrets.read_text_file(path)
         if text is None:
             continue
         if PurePath(rel).suffix.lower() == NOTEBOOK:
@@ -272,7 +312,27 @@ def main(
             f"(see [code_risks] in {active_layout.config_rel.as_posix()})"
         )
         return 0
-    files = check_secrets.expand_targets(args, root)
+    if not args and not os.environ.get(check_secrets.INVENTORY_ENV):
+        prefixes = _static_include_prefixes(settings.include)
+        if prefixes is not None:
+            git_inv = check_secrets.collect_git_inventory(root, prefixes)
+            if git_inv is not None:
+                files = git_inv[0]
+            else:
+                root_resolved = root.resolve()
+                existing: list[str] = []
+                for p in prefixes:
+                    candidate = root / p
+                    try:
+                        if candidate.exists() and candidate.resolve().is_relative_to(root_resolved):
+                            existing.append(str(candidate))
+                    except OSError:
+                        continue
+                files = check_secrets.expand_targets(existing, root) if existing else []
+        else:
+            files = check_secrets.expand_targets(args, root)
+    else:
+        files = check_secrets.expand_targets(args, root)
     include = () if args else settings.include
     try:
         findings = scan_files(files, root, settings.exempt_paths, include)

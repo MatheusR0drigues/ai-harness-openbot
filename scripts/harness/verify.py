@@ -18,25 +18,29 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import fnmatch
+import inspect
 import os
 import shutil
 
 # Bandit B404: the harness runs the gate tools declared in its config (argv lists, no shell).
 import subprocess  # nosec B404
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol, cast
 
 import check_secrets
 import config
 from config import ConfigError, Gate
 
-sys.dont_write_bytecode = True
-
 REPO_ROOT = config.REPO_ROOT
 MAX_LINES = 40
+_MAX_DEFAULT_JOBS = 4
+JOBS_ENV = "HARNESS_VERIFY_JOBS"
+_INVENTORY_SCANNERS = frozenset({"check_secrets.py", "check_untrusted.py", "check_code_risks.py"})
 SUCCESS_BANNER = "ALL GATES PASSED"
 NO_STACK_WARNING = (
     "WARNING: no stack gates configured (see harness.toml and the harness-setup skill)"
@@ -68,6 +72,16 @@ class RunResult:
 
 
 Runner = Callable[[Sequence[str], int], RunResult]
+
+
+class _ExtraEnvRunner(Protocol):
+    def __call__(
+        self,
+        command: Sequence[str],
+        timeout: int,
+        *,
+        extra_env: Mapping[str, str] | None = None,
+    ) -> RunResult: ...
 
 
 def _layout_for_config(root: Path, config_path: Path | None = None) -> config.Layout:
@@ -165,6 +179,18 @@ def _venv_tool_path(cwd: Path, tool: str) -> Path:
     return cwd / ".venv" / "bin" / tool
 
 
+def _resolve_uv_venv_command(command: Sequence[str], cwd: Path) -> list[str] | None:
+    if len(command) < 3 or command[0] != "uv" or command[1] != "run":
+        return None
+    tool = command[2]
+    if tool.startswith("-"):
+        return None
+    venv_bin = _venv_tool_path(cwd, tool)
+    if venv_bin.is_file():
+        return [str(venv_bin), *command[3:]]
+    return None
+
+
 def _fallback_uv_command(command: Sequence[str], cwd: Path) -> list[str] | None:
     if len(command) < 3 or command[0] != "uv" or command[1] != "run":
         return None
@@ -188,8 +214,18 @@ def _fallback_uv_command(command: Sequence[str], cwd: Path) -> list[str] | None:
     return None
 
 
-def _run_subprocess(command: Sequence[str], timeout: int, cwd: Path) -> RunResult:
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
+def _run_subprocess(
+    command: Sequence[str],
+    timeout: int,
+    cwd: Path,
+    *,
+    extra_env: Mapping[str, str] | None = None,
+) -> RunResult:
+    env = dict(os.environ)
+    env.pop(check_secrets.INVENTORY_ENV, None)
+    env["PYTHONUTF8"] = "1"
+    if extra_env:
+        env.update(extra_env)
     # Bandit B603: argv list from harness/core.toml, harness.toml or a pack, never a shell.
     completed = subprocess.run(  # nosec B603
         list(command),
@@ -205,16 +241,23 @@ def _run_subprocess(command: Sequence[str], timeout: int, cwd: Path) -> RunResul
     return RunResult(completed.returncode, completed.stdout + completed.stderr)
 
 
-def subprocess_runner(command: Sequence[str], timeout: int, *, cwd: Path = REPO_ROOT) -> RunResult:
+def subprocess_runner(
+    command: Sequence[str],
+    timeout: int,
+    *,
+    cwd: Path = REPO_ROOT,
+    extra_env: Mapping[str, str] | None = None,
+) -> RunResult:
+    effective_command = _resolve_uv_venv_command(command, cwd) or command
     try:
-        return _run_subprocess(command, timeout, cwd)
+        return _run_subprocess(effective_command, timeout, cwd, extra_env=extra_env)
     except subprocess.TimeoutExpired:
         return RunResult(TIMEOUT_EXIT, f"command timed out after {timeout}s")
     except (FileNotFoundError, PermissionError) as exc:
         fallback = _fallback_uv_command(command, cwd)
         if fallback is not None:
             try:
-                return _run_subprocess(fallback, timeout, cwd)
+                return _run_subprocess(fallback, timeout, cwd, extra_env=extra_env)
             except subprocess.TimeoutExpired:
                 return RunResult(TIMEOUT_EXIT, f"command timed out after {timeout}s")
             except FileNotFoundError:
@@ -227,7 +270,7 @@ def subprocess_runner(command: Sequence[str], timeout: int, *, cwd: Path = REPO_
                     NOT_FOUND_EXIT,
                     f"permission denied executing `{fallback[0]}`: {fb_exc}",
                 )
-        cmd_name = command[0] if command else ""
+        cmd_name = effective_command[0] if effective_command else ""
         if isinstance(exc, FileNotFoundError):
             return RunResult(
                 NOT_FOUND_EXIT,
@@ -321,6 +364,61 @@ def format_failure(
     return "\n".join(report)
 
 
+def default_jobs() -> int:
+    return min(_MAX_DEFAULT_JOBS, os.cpu_count() or 1)
+
+
+def resolve_jobs(cli_jobs: int | None = None) -> int:
+    if cli_jobs is not None:
+        if cli_jobs < 1:
+            raise ValueError(f"--jobs must be a positive integer, got {cli_jobs}")
+        return cli_jobs
+    raw = os.environ.get(JOBS_ENV)
+    if raw is None or raw == "":
+        return default_jobs()
+    try:
+        parsed = int(raw.strip())
+    except ValueError as exc:
+        raise ValueError(f"{JOBS_ENV} must be a positive integer, got {raw!r}") from exc
+    if parsed < 1:
+        raise ValueError(f"{JOBS_ENV} must be a positive integer, got {parsed}")
+    return parsed
+
+
+def _uses_inventory_scanner(command: Sequence[str]) -> bool:
+    return any(Path(token).name in _INVENTORY_SCANNERS for token in command)
+
+
+def _supports_extra_env(runner: Runner) -> bool:
+    try:
+        params = inspect.signature(runner).parameters
+    except (TypeError, ValueError):
+        return False
+    return "extra_env" in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
+def _format_gate_failure(
+    fail_idx: int,
+    fail_gate: Gate,
+    fail_result: RunResult,
+    eligible: Sequence[tuple[int, Gate, list[str]]],
+    skipped_entries: Sequence[tuple[int, str]],
+    max_lines: int,
+    layout: config.Layout,
+) -> str:
+    passed = [g.name for idx, g, _ in eligible if idx < fail_idx]
+    skipped = [msg for idx, msg in skipped_entries if idx < fail_idx]
+    header = f"Passed: {', '.join(passed)}" if passed else "Passed: (none)"
+    report = [
+        header,
+        *skipped,
+        format_failure(fail_gate, fail_result, max_lines, layout=layout),
+    ]
+    return "\n".join(report)
+
+
 def run_gates(
     gates: Sequence[Gate],
     runner: Runner,
@@ -330,16 +428,17 @@ def run_gates(
     config_path: Path | None = None,
     *,
     layout: config.Layout | None = None,
+    max_workers: int = 1,
 ) -> tuple[bool, str]:
     """Run gates in order; conditional gates without matching files are skipped, not failed."""
     active_layout = _layout_for_config(root, config_path) if layout is None else layout
-    passed: list[str] = []
-    skipped: list[str] = []
     cache: dict[str, bool] = {}
-    for gate in gates:
+    skipped_entries: list[tuple[int, str]] = []
+    eligible: list[tuple[int, Gate, list[str]]] = []
+    for idx, gate in enumerate(gates):
         reason = skip_reason(gate, root, cache)
         if reason is not None:
-            skipped.append(f"SKIPPED: {gate.name} ({reason})")
+            skipped_entries.append((idx, f"SKIPPED: {gate.name} ({reason})"))
             continue
         cmd = resolve_command(
             gate.command,
@@ -347,16 +446,72 @@ def run_gates(
             harness_root=harness_root,
             config_path=config_path,
         )
-        result = runner(cmd, gate.timeout)
-        if result.returncode != 0:
-            header = f"Passed: {', '.join(passed)}" if passed else "Passed: (none)"
-            report = [
-                header,
-                *skipped,
-                format_failure(gate, result, max_lines, layout=active_layout),
-            ]
-            return False, "\n".join(report)
-        passed.append(gate.name)
+        eligible.append((idx, gate, cmd))
+
+    inventory_indices = {idx for idx, _, cmd in eligible if _uses_inventory_scanner(cmd)}
+    inv_path: Path | None = None
+    if len(inventory_indices) >= 2 and _supports_extra_env(runner):
+        inv_path = check_secrets.write_inventory_file(root)
+
+    def _invoke(gate_idx: int, gate: Gate, cmd: Sequence[str]) -> RunResult:
+        if inv_path is not None and gate_idx in inventory_indices:
+            extra = {check_secrets.INVENTORY_ENV: str(inv_path)}
+            return cast(_ExtraEnvRunner, runner)(cmd, gate.timeout, extra_env=extra)
+        return runner(cmd, gate.timeout)
+
+    try:
+        if max_workers <= 1 or len(eligible) < 2:
+            for idx, gate, cmd in eligible:
+                result = _invoke(idx, gate, cmd)
+                if result.returncode != 0:
+                    return False, _format_gate_failure(
+                        idx, gate, result, eligible, skipped_entries, max_lines, active_layout
+                    )
+        else:
+            workers = min(max_workers, len(eligible))
+            results: dict[int, RunResult] = {}
+            earliest_fail_pos: int | None = None
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+                futures_by_pos = [
+                    executor.submit(_invoke, idx, gate, cmd) for idx, gate, cmd in eligible
+                ]
+                future_to_pos = {fut: pos for pos, fut in enumerate(futures_by_pos)}
+                for fut in concurrent.futures.as_completed(futures_by_pos):
+                    if fut.cancelled():
+                        continue
+                    pos = future_to_pos[fut]
+                    try:
+                        res = fut.result()
+                    except concurrent.futures.CancelledError:
+                        continue
+                    results[pos] = res
+                    if res.returncode != 0 and (
+                        earliest_fail_pos is None or pos < earliest_fail_pos
+                    ):
+                        earliest_fail_pos = pos
+                        for later_pos in range(earliest_fail_pos + 1, len(futures_by_pos)):
+                            futures_by_pos[later_pos].cancel()
+                    if earliest_fail_pos is not None and all(
+                        prior_pos in results for prior_pos in range(earliest_fail_pos)
+                    ):
+                        break
+            if earliest_fail_pos is not None:
+                fail_idx, fail_gate, _ = eligible[earliest_fail_pos]
+                return False, _format_gate_failure(
+                    fail_idx,
+                    fail_gate,
+                    results[earliest_fail_pos],
+                    eligible,
+                    skipped_entries,
+                    max_lines,
+                    active_layout,
+                )
+    finally:
+        if inv_path is not None:
+            inv_path.unlink(missing_ok=True)
+
+    passed = [gate.name for _, gate, _ in eligible]
+    skipped = [msg for _, msg in skipped_entries]
     banner = f"{SUCCESS_BANNER} ({', '.join(passed) or 'none'})"
     return True, "\n".join([banner, *skipped])
 
@@ -387,7 +542,18 @@ def main(
     )
     parser.add_argument("--repo-root", type=Path, default=None, help="external target repo root")
     parser.add_argument("--config", type=Path, default=None, help="external harness.toml path")
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        help=f"parallel gate workers (default: min({_MAX_DEFAULT_JOBS}, cpu) or {JOBS_ENV})",
+    )
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
+    try:
+        configured_jobs = resolve_jobs(args.jobs)
+    except ValueError as exc:
+        print(f"HARNESS VERIFY INVALID: {exc}")
+        return 1
     effective_root = (
         (REPO_ROOT if root is None else root) if args.repo_root is None else args.repo_root
     )
@@ -414,13 +580,23 @@ def main(
         print(f"HARNESS CONFIG INVALID: no gates in group `{args.group}`")
         return 1
 
-    def _effective_runner(command: Sequence[str], timeout: int) -> RunResult:
+    def _effective_runner(
+        command: Sequence[str],
+        timeout: int,
+        *,
+        extra_env: Mapping[str, str] | None = None,
+    ) -> RunResult:
+        if extra_env is not None and _supports_extra_env(subprocess_runner):
+            return subprocess_runner(command, timeout, cwd=effective_root, extra_env=extra_env)
         return subprocess_runner(command, timeout, cwd=effective_root)
 
     active_runner = (
         _effective_runner
         if runner is subprocess_runner and effective_root.resolve() != REPO_ROOT.resolve()
         else runner
+    )
+    effective_workers = (
+        1 if (args.jobs is None and runner is not subprocess_runner) else configured_jobs
     )
     ok, report = run_gates(
         selected,
@@ -429,6 +605,7 @@ def main(
         harness_root=REPO_ROOT,
         config_path=effective_config,
         layout=active_layout,
+        max_workers=effective_workers,
     )
     print(report)
     # The `harness` group is the stack of a harness source repository (its own tests and lint).
