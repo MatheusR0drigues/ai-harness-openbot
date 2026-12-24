@@ -1,6 +1,6 @@
 # ai-harness
 
-Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.20.0** (licença [MIT](LICENSE)).
+Harness de engenharia de software open source para **OpenBot** (IDE e CLI/2.0), versão **0.20.1** (licença [MIT](LICENSE)).
 
 O `ai-harness` transforma qualquer repositório em um ambiente seguro e verificável para agentes: regras universais em PT-BR, skills de workflow, subagentes nativos, hooks de ciclo de vida, guardas de segurança em tempo real e gates determinísticos. A partir da v0.4.0, tudo isso é projetado **dentro do próprio repositório** por um único comando (`cli.py init`), sem depender de instalação global ([ADR-0038](docs/adr/0038-standalone-kit-and-opensource-packaging.md)).
 
@@ -8,6 +8,10 @@ O `ai-harness` transforma qualquer repositório em um ambiente seguro e verific�
 > Em runtime, todos os scripts do harness (`scripts/harness/`, `plugin/scripts/` e `harness/packs/`) dependem apenas da biblioteca padrão do Python (`>= 3.11`, `[project] dependencies = []`). Ferramentas como `pytest`, `ruff` e `pyright` são usadas apenas no desenvolvimento do próprio `ai-harness` via `uv`.
 
 ---
+
+## O que mudou na v0.20.1
+
+- **Upgrade limpo de consumidores legados e prevenção de `KeyError` em hooks aposentados:** `scripts/harness/dialect.py` passa a reconhecer os grupos de invocação aposentados pela [ADR-0065](docs/adr/0065-harness-performance-hooks-and-concurrency-isolation.md) (`RETIRED_TEMPLATE_GROUPS`) como `kit-owned`, permitindo que `cli.py init --force` remova ambos automaticamente em upgrades de consumidores `<= v0.19.x` (preservando hooks de terceiros em eventos de invocação e mantendo detecção em `check_tamper.py`), e `scripts/harness/check_structure.py` protege o acesso a `HOOK_EVENTS[event]` para reportar erro estruturado em vez de `KeyError` quando um evento aposentado ainda referencia `cli.py`.
 
 ## O que mudou na v0.20.0
 
